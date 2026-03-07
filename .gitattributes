@@ -12,3 +12,6 @@ test/test_owners.csv merge=union
 api/openapi-spec/*.json linguist-generated=true
 api/openapi-spec/**/*.json linguist-generated=true
 staging/**/go.sum linguist-generated=true
+vendor/github.com/microsoft/wmi/LICENSE -text
+LICENSES/vendor/github.com/microsoft/wmi/LICENSE -text
+vendor/github.com/MakeNowJust/heredoc/README.md -text
