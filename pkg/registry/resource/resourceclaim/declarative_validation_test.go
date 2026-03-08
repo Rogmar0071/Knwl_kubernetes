@@ -17,7 +17,6 @@ limitations under the License.
 package resourceclaim
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -1946,9 +1945,7 @@ func testDeclarativeValidateStatus(t *testing.T, apiVersion string) {
 		t.Run(k, func(t *testing.T) {
 			tc.old.ObjectMeta.ResourceVersion = "1"
 			tc.update.ObjectMeta.ResourceVersion = "1"
-			apitesting.VerifyValidationEquivalence(t, ctx, &tc.update, func(ctx context.Context, obj runtime.Object) field.ErrorList {
-				return StatusStrategy.ValidateUpdate(ctx, obj, &tc.old)
-			}, tc.expectedErrs, apitesting.WithNormalizationRules(validation.ResourceNormalizationRules...))
+			apitesting.VerifyUpdateValidationEquivalence(t, ctx, &tc.update, &tc.old, StatusStrategy.ValidateUpdate, tc.expectedErrs, apitesting.WithNormalizationRules(validation.ResourceNormalizationRules...), apitesting.WithSubResources("status"))
 		})
 	}
 }
