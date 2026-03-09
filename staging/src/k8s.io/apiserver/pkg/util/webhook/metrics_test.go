@@ -1,5 +1,5 @@
 /*
-Copyright 2025 The Kubernetes Authors.
+Copyright The Kubernetes Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -17,20 +17,45 @@ limitations under the License.
 package webhook
 
 import (
+	"crypto/x509"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"k8s.io/apiserver/pkg/util/x509metrics"
 	"k8s.io/component-base/metrics/legacyregistry"
 	"k8s.io/component-base/metrics/testutil"
 )
 
-func TestX509MissingSANCounterRegistered(t *testing.T) {
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestDeprecatedCertificateWrapperIncrementsMissingSANMetric(t *testing.T) {
 	t.Cleanup(func() {
 		x509MissingSANCounter.Reset()
+		x509InsecureSHA1Counter.Reset()
 	})
 
 	x509MissingSANCounter.Reset()
-	x509MissingSANCounter.Inc()
+	x509InsecureSHA1Counter.Reset()
+
+	constructor := x509metrics.NewDeprecatedCertificateRoundTripperWrapperConstructor(
+		x509MissingSANCounter,
+		x509InsecureSHA1Counter,
+	)
+
+	req := httptest.NewRequest(http.MethodGet, "https://legacy-cn.example.com", nil)
+	wrapper := constructor(roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		hostnameErr := x509.HostnameError{Certificate: &x509.Certificate{}, Host: "legacy-cn.example.com"}
+		return nil, fmt.Errorf("x509: certificate relies on legacy Common Name field: %w", hostnameErr)
+	}))
+
+	_, _ = wrapper.RoundTrip(req)
 
 	const expected = `
 # HELP apiserver_webhooks_x509_missing_san_total [BETA] Counts the number of requests to servers missing SAN extension in their serving certificate OR the number of connection failures due to the lack of x509 certificate SAN extension missing (either/or, based on the runtime environment)
@@ -44,13 +69,27 @@ apiserver_webhooks_x509_missing_san_total 1
 	}
 }
 
-func TestX509InsecureSHA1CounterRegistered(t *testing.T) {
+func TestDeprecatedCertificateWrapperIncrementsSHA1Metric(t *testing.T) {
 	t.Cleanup(func() {
+		x509MissingSANCounter.Reset()
 		x509InsecureSHA1Counter.Reset()
 	})
 
+	x509MissingSANCounter.Reset()
 	x509InsecureSHA1Counter.Reset()
-	x509InsecureSHA1Counter.Inc()
+
+	constructor := x509metrics.NewDeprecatedCertificateRoundTripperWrapperConstructor(
+		x509MissingSANCounter,
+		x509InsecureSHA1Counter,
+	)
+
+	req := httptest.NewRequest(http.MethodGet, "https://sha1.example.com", nil)
+	wrapper := constructor(roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		insecureAlg := x509.UnknownAuthorityError{Cert: &x509.Certificate{}}
+		return nil, fmt.Errorf("x509: cannot verify signature: insecure algorithm: SHA1: %w", insecureAlg)
+	}))
+
+	_, _ = wrapper.RoundTrip(req)
 
 	const expected = `
 # HELP apiserver_webhooks_x509_insecure_sha1_total [BETA] Counts the number of requests to servers with insecure SHA1 signatures in their serving certificate OR the number of connection failures due to the insecure SHA1 signatures (either/or, based on the runtime environment)
