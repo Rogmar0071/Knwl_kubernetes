@@ -1864,7 +1864,7 @@ func testDeclarativeValidateStatus(t *testing.T, apiVersion string) {
 	}
 
 	validConditions := make([]v1.Condition, 9)
-	for i := 0; i < 9; i++ {
+	for i := range 9 {
 		validConditions[i] = v1.Condition{
 			Type:               fmt.Sprintf("Condition%d", i),
 			Status:             v1.ConditionTrue,
@@ -1900,7 +1900,7 @@ func testDeclarativeValidateStatus(t *testing.T, apiVersion string) {
 		"valid: at limit conditions": {
 			update: func() resource.ResourceClaim {
 				conditions := make([]v1.Condition, 8)
-				for i := 0; i < 8; i++ {
+				for i := range 8 {
 					conditions[i] = v1.Condition{
 						Type: fmt.Sprintf("Condition%d", i), Status: v1.ConditionTrue,
 						Reason: "Reason", Message: "Msg", LastTransitionTime: v1.Now(),
