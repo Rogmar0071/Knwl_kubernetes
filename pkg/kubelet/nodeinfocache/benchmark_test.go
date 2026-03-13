@@ -25,7 +25,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2/ktesting"
-	"k8s.io/kubernetes/pkg/scheduler/framework"
+	schedulerframework "k8s.io/kubernetes/pkg/scheduler/framework"
 )
 
 // generatePods creates n pods with realistic resource requests.
@@ -100,7 +100,7 @@ func BenchmarkNewNodeInfo(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		_ = framework.NewNodeInfo(pods...)
+		_ = schedulerframework.NewNodeInfo(pods...)
 	}
 }
 
@@ -119,47 +119,50 @@ func BenchmarkCacheSnapshot(b *testing.B) {
 
 // BenchmarkCacheAddPod measures the cost of adding a pod to the cache.
 func BenchmarkCacheAddPod(b *testing.B) {
-	pods := generatePods(b.N)
-	cache := New()
+	pod := generatePods(1)[0]
 	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		cache.AddPod(pods[i])
+	cache := New()
+	for b.Loop() {
+		cache.AddPod(pod)
 	}
 }
 
 // BenchmarkCacheRemovePod measures the cost of removing a pod from the cache.
 func BenchmarkCacheRemovePod(b *testing.B) {
 	logger, _ := ktesting.NewTestContext(b)
-	pods := generatePods(b.N)
+	pod := generatePods(1)[0]
 	cache := New()
-	for _, pod := range pods {
-		cache.AddPod(pod)
+	// Pre-populate with many pods so RemovePod has to search.
+	for _, p := range generatePods(100) {
+		cache.AddPod(p)
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		cache.RemovePod(logger, pods[i])
+	for b.Loop() {
+		cache.AddPod(pod)
+		cache.RemovePod(logger, pod)
 	}
 }
 
 // BenchmarkAdmissionE2E compares the full admission path: NodeInfo construction + SetNode.
-// This simulates a single pod admission.
+// This simulates a single pod admission for both new pods and resize operations.
 func BenchmarkAdmissionE2E(b *testing.B) {
+	logger, _ := ktesting.NewTestContext(b)
 	existingPods := generatePods(100)
 	node := makeNode("test-node", "8", "32Gi")
+	// Pick an existing pod to simulate resize admission
+	resizePod := existingPods[50]
 
-	b.Run("Current-NewNodeInfo", func(b *testing.B) {
+	b.Run("NewPod/Current-NewNodeInfo", func(b *testing.B) {
 		b.ReportAllocs()
-		for i := 0; i < b.N; i++ {
-			// Current approach: rebuild NodeInfo every admission
-			nodeInfo := framework.NewNodeInfo(existingPods...)
+		for b.Loop() {
+			nodeInfo := schedulerframework.NewNodeInfo(existingPods...)
 			nodeInfo.SetNode(node)
 		}
 	})
 
-	b.Run("Cached-Snapshot", func(b *testing.B) {
-		// Setup cache once
+	b.Run("NewPod/Cached-Snapshot", func(b *testing.B) {
 		cache := New()
 		cache.SetNode(node)
 		for _, pod := range existingPods {
@@ -167,10 +170,33 @@ func BenchmarkAdmissionE2E(b *testing.B) {
 		}
 		b.ReportAllocs()
 		b.ResetTimer()
-		for i := 0; i < b.N; i++ {
-			// New approach: snapshot from pre-built cache
+		for b.Loop() {
 			nodeInfo := cache.Snapshot()
 			nodeInfo.SetNode(node)
+		}
+	})
+
+	b.Run("Resize/Current-NewNodeInfo+RemovePod", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			nodeInfo := schedulerframework.NewNodeInfo(existingPods...)
+			nodeInfo.SetNode(node)
+			_ = nodeInfo.RemovePod(logger, resizePod)
+		}
+	})
+
+	b.Run("Resize/Cached-Snapshot+RemovePod", func(b *testing.B) {
+		cache := New()
+		cache.SetNode(node)
+		for _, pod := range existingPods {
+			cache.AddPod(pod)
+		}
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			nodeInfo := cache.Snapshot()
+			nodeInfo.SetNode(node)
+			_ = nodeInfo.RemovePod(logger, resizePod)
 		}
 	})
 }
@@ -185,10 +211,10 @@ func BenchmarkResizeRetryScenario(b *testing.B) {
 
 	b.Run("Current-RebuildEachRetry", func(b *testing.B) {
 		b.ReportAllocs()
-		for i := 0; i < b.N; i++ {
+		for b.Loop() {
 			// Current: rebuild NodeInfo on every retry
 			for range retryCount {
-				nodeInfo := framework.NewNodeInfo(existingPods...)
+				nodeInfo := schedulerframework.NewNodeInfo(existingPods...)
 				nodeInfo.SetNode(node)
 			}
 		}
@@ -202,7 +228,7 @@ func BenchmarkResizeRetryScenario(b *testing.B) {
 		}
 		b.ReportAllocs()
 		b.ResetTimer()
-		for i := 0; i < b.N; i++ {
+		for b.Loop() {
 			// New: snapshot from cache on each retry
 			for range retryCount {
 				nodeInfo := cache.Snapshot()
@@ -221,12 +247,12 @@ func BenchmarkSequentialAdmissions(b *testing.B) {
 
 	b.Run("Current-RebuildGrowingSet", func(b *testing.B) {
 		b.ReportAllocs()
-		for i := 0; i < b.N; i++ {
+		for b.Loop() {
 			pods := generatePods(basePodCount)
 			newPods := generatePodsWithPrefix("burst", burstSize)
 			// Admit burst pods sequentially
 			for _, newPod := range newPods {
-				nodeInfo := framework.NewNodeInfo(pods...)
+				nodeInfo := schedulerframework.NewNodeInfo(pods...)
 				nodeInfo.SetNode(node)
 				// After admission, pod joins the set
 				pods = append(pods, newPod)
@@ -236,7 +262,7 @@ func BenchmarkSequentialAdmissions(b *testing.B) {
 
 	b.Run("Cached-IncrementalAdd", func(b *testing.B) {
 		b.ReportAllocs()
-		for i := 0; i < b.N; i++ {
+		for b.Loop() {
 			cache := New()
 			cache.SetNode(node)
 			for _, pod := range generatePods(basePodCount) {
@@ -262,8 +288,8 @@ func BenchmarkScalingComparison(b *testing.B) {
 
 		b.Run(fmt.Sprintf("NewNodeInfo-%dPods", podCount), func(b *testing.B) {
 			b.ReportAllocs()
-			for i := 0; i < b.N; i++ {
-				nodeInfo := framework.NewNodeInfo(pods...)
+			for b.Loop() {
+				nodeInfo := schedulerframework.NewNodeInfo(pods...)
 				nodeInfo.SetNode(node)
 			}
 		})
@@ -276,7 +302,7 @@ func BenchmarkScalingComparison(b *testing.B) {
 			}
 			b.ReportAllocs()
 			b.ResetTimer()
-			for i := 0; i < b.N; i++ {
+			for b.Loop() {
 				nodeInfo := cache.Snapshot()
 				nodeInfo.SetNode(node)
 			}

@@ -704,7 +704,7 @@ func NewMainKubelet(ctx context.Context,
 	klet.allocationManager = allocation.NewManager(
 		klet.getRootDir(),
 		klet.statusManager,
-		func(pod *v1.Pod) { klet.HandlePodSyncs(ctx, []*v1.Pod{pod}) },
+		klet.syncPodNow,
 		klet.podManager.GetPodByUID,
 		klet.sourcesReady,
 		kubeDeps.Recorder,
@@ -2876,9 +2876,7 @@ func (kl *Kubelet) HandlePodAdditions(ctx context.Context, pods []*v1.Pod) {
 		// We also do not try to admit the pod that is already in terminated state.
 		if !kl.podWorkers.IsPodTerminationRequested(pod.UID) && !podutil.IsPodPhaseTerminal(pod.Status.Phase) {
 			// Check if we can admit the pod; if not, reject it.
-			// We failed pods that we rejected, so activePods include all admitted
-			// pods that are alive.
-			if ok, reason, message := kl.allocationManager.AddPod(kl.GetActivePods(), pod); !ok {
+			if ok, reason, message := kl.allocationManager.AddPod(pod); !ok {
 				kl.rejectPod(ctx, pod, reason, message)
 				// We avoid recording the metric in canAdmitPod because it's called
 				// repeatedly during a resize, which would inflate the metric.
@@ -2887,8 +2885,11 @@ func (kl *Kubelet) HandlePodAdditions(ctx context.Context, pods []*v1.Pod) {
 				recordAdmissionRejection(reason)
 				continue
 			}
-			// Update NodeInfo cache after successful admission
-			kl.nodeInfoCache.AddPod(pod)
+			// Update NodeInfo cache after successful admission.
+			// Use allocated resources (not desired) so resource accounting
+			// reflects what is actually committed on the node.
+			allocatedPod, _ := kl.allocationManager.UpdatePodFromAllocation(pod)
+			kl.nodeInfoCache.AddPod(allocatedPod)
 
 			if utilfeature.DefaultFeatureGate.Enabled(features.InPlacePodVerticalScaling) {
 				// Backfill the queue of pending resizes, but only after all the pods have
@@ -2926,10 +2927,13 @@ func (kl *Kubelet) HandlePodUpdates(ctx context.Context, pods []*v1.Pod) {
 	for _, pod := range pods {
 		oldPod, _ := kl.podManager.GetPodByUID(pod.UID)
 		kl.podManager.UpdatePod(pod)
-		// Update NodeInfo cache if pod resources may have changed.
-		// No admission gate needed — updates only arrive for already-admitted pods.
+		// Update NodeInfo cache with allocated resources (not desired) so
+		// resource accounting reflects what is actually committed.
+		// oldPod is nil for mirror pods (stored separately in podManager),
+		// so the cache update is naturally skipped for mirror pod events.
 		if oldPod != nil {
-			kl.nodeInfoCache.UpdatePod(logger, oldPod, pod)
+			allocatedPod, _ := kl.allocationManager.UpdatePodFromAllocation(pod)
+			kl.nodeInfoCache.UpdatePod(logger, oldPod, allocatedPod)
 		}
 
 		pod, mirrorPod, wasMirror := kl.podManager.GetPodAndMirrorPod(pod)
@@ -3123,6 +3127,13 @@ func (kl *Kubelet) HandlePodReconcile(ctx context.Context, pods []*v1.Pod) {
 		// to the pod manager.
 		oldPod, _ := kl.podManager.GetPodByUID(pod.UID)
 		kl.podManager.UpdatePod(pod)
+		// Keep NodeInfo cache in sync — reconcile events carry the latest pod
+		// spec from the API server which may include resource changes.
+		// Use allocated resources so accounting reflects actual commitments.
+		if oldPod != nil {
+			allocatedPod, _ := kl.allocationManager.UpdatePodFromAllocation(pod)
+			kl.nodeInfoCache.UpdatePod(logger, oldPod, allocatedPod)
+		}
 
 		pod, mirrorPod, wasMirror := kl.podManager.GetPodAndMirrorPod(pod)
 		if wasMirror {

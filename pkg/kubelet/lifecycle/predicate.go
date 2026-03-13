@@ -174,10 +174,18 @@ func (w *predicateAdmitHandler) Admit(attrs *PodAdmitAttributes) PodAdmitResult 
 	nodeInfo := w.nodeInfoProvider.Snapshot()
 	// Ensure node is current (cache may have slightly stale node if updated between events)
 	nodeInfo.SetNode(node)
-	// Remove the pod being admitted from the snapshot. This is necessary for resize
-	// operations where the old version of the pod is still in the cache. For new pods,
-	// this is a no-op since they're not in the cache yet.
-	_ = nodeInfo.RemovePod(logger, admitPod)
+	// For resize operations, remove the old version of the pod from the snapshot
+	// so resource accounting reflects only the other pods on the node.
+	// New pods (AddOperation) are not in the cache yet, so no removal is needed.
+	if attrs.Operation == ResizeOperation {
+		if err := nodeInfo.RemovePod(logger, admitPod); err != nil {
+			// We continue despite the error. The snapshot still contains the old
+			// pod, so resource accounting double-counts this pod's resources,
+			// making admission more conservative (may reject a valid resize but
+			// will not admit one that would overcommit the node).
+			logger.Error(err, "Failed to remove pod from NodeInfo snapshot during resize admission; resource accounting may be inaccurate", "pod", klog.KObj(admitPod))
+		}
+	}
 
 	// ensure the node has enough plugin resources for that required in pods
 	if err = w.pluginResourceUpdateFunc(nodeInfo, attrs); err != nil {
