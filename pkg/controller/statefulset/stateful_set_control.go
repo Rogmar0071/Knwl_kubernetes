@@ -655,15 +655,16 @@ func (ssc *defaultStatefulSetControl) updateStatefulSet(ctx context.Context, set
 	if isRecreateStrategyEnabled(set) {
 		allOldPodsTerminated, err := ssc.recreateDeleteAndWait(ctx, set, updateRevision, replicas, condemned, &status)
 		if err != nil {
+			updateStatus(&status, set.Spec.MinReadySeconds, currentRevision, updateRevision, now, replicas, condemned)
 			return &status, err
 		}
 		// Return if any pod with old revision has not been completely terminated
 		if !allOldPodsTerminated {
+			updateStatus(&status, set.Spec.MinReadySeconds, currentRevision, updateRevision, now, replicas, condemned)
 			return &status, nil
 		}
 		if currentRevision.Name != updateRevision.Name {
-			progressingCondition := NewStatefulSetCondition(apps.StatefulSetProgressing, v1.ConditionTrue, RecreateInProgressReason, "Waiting for new-revision pods to be created")
-			SetStatefulSetCondition(&status, *progressingCondition)
+			setRecreateProgressingCondition(&status, RecreateInProgressReason, "Waiting for new-revision pods to be created")
 		}
 	}
 
@@ -711,8 +712,7 @@ func (ssc *defaultStatefulSetControl) updateStatefulSet(ctx context.Context, set
 	// For the Recreate strategy we return before rolling update deletion process
 	if isRecreateStrategyEnabled(set) {
 		if currentRevision.Name != updateRevision.Name {
-			progressingCondition := NewStatefulSetCondition(apps.StatefulSetProgressing, v1.ConditionTrue, RecreateCompletedReason, "All pods recreated successfully")
-			SetStatefulSetCondition(&status, *progressingCondition)
+			setRecreateProgressingCondition(&status, RecreateCompletedReason, "All pods recreated successfully")
 		}
 		return &status, nil
 	}
@@ -762,6 +762,13 @@ func (ssc *defaultStatefulSetControl) updateStatefulSet(ctx context.Context, set
 	return &status, nil
 }
 
+// recreateDeleteAndWait handles the first two phases of the Recreate update strategy:
+//  1. NeedsDeletion: Delete all created, non-terminating pods not on the update revision.
+//  2. WaitingTermination: Wait for all old-revision pods to be fully removed.
+//
+// Returns true when all old-revision pods are gone and creation can proceed
+// via the shared reconcile loop. Returns false when deletion or termination
+// is still in progress.
 func (ssc *defaultStatefulSetControl) recreateDeleteAndWait(ctx context.Context, set *apps.StatefulSet, updateRevision *apps.ControllerRevision, replicas, condemned []*v1.Pod, status *apps.StatefulSetStatus) (bool, error) {
 	logger := klog.FromContext(ctx)
 
@@ -789,15 +796,13 @@ func (ssc *defaultStatefulSetControl) recreateDeleteAndWait(ctx context.Context,
 	}
 
 	if deletedPods {
-		newProgressingCondition := NewStatefulSetCondition(apps.StatefulSetProgressing, v1.ConditionTrue, RecreateInProgressReason, "Deleting old-revision pods")
-		SetStatefulSetCondition(status, *newProgressingCondition)
+		setRecreateProgressingCondition(status, RecreateInProgressReason, "Deleting old-revision pods")
 		return false, nil
 	}
 
 	// if no deletion happens but pods are still terminating we still wait with different message to the condition
 	if terminatingPods {
-		newProgressingCondition := NewStatefulSetCondition(apps.StatefulSetProgressing, v1.ConditionTrue, RecreateInProgressReason, "Waiting for old-revision pods to terminate")
-		SetStatefulSetCondition(status, *newProgressingCondition)
+		setRecreateProgressingCondition(status, RecreateInProgressReason, "Waiting for old-revision pods to terminate")
 		return false, nil
 	}
 

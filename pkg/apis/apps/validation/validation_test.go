@@ -1172,10 +1172,11 @@ func TestValidateStatefulSetUpdate(t *testing.T) {
 	}
 
 	type testCase struct {
-		name   string
-		old    apps.StatefulSet
-		update apps.StatefulSet
-		errs   field.ErrorList
+		name                  string
+		old                   apps.StatefulSet
+		update                apps.StatefulSet
+		errs                  field.ErrorList
+		allowRecreateStrategy bool
 	}
 
 	successCases := []testCase{{
@@ -1361,6 +1362,7 @@ func TestValidateStatefulSetUpdate(t *testing.T) {
 		errs: field.ErrorList{
 			field.Forbidden(field.NewPath("spec", "updateStrategy", "type"), ""),
 		},
+		allowRecreateStrategy: true,
 	}, {
 		name: "switch from Recreate to RollingUpdate",
 		old: mkStatefulSet(&validPodTemplate,
@@ -1372,6 +1374,7 @@ func TestValidateStatefulSetUpdate(t *testing.T) {
 		errs: field.ErrorList{
 			field.Forbidden(field.NewPath("spec", "updateStrategy", "type"), ""),
 		},
+		allowRecreateStrategy: true,
 	}, {
 		name: "switch from Recreate to OnDelete",
 		old: mkStatefulSet(&validPodTemplate,
@@ -1383,10 +1386,43 @@ func TestValidateStatefulSetUpdate(t *testing.T) {
 		errs: field.ErrorList{
 			field.Forbidden(field.NewPath("spec", "updateStrategy", "type"), ""),
 		},
+		allowRecreateStrategy: true,
 	}, {
 		name: "switch from OnDelete to Recreate",
 		old: mkStatefulSet(&validPodTemplate,
 			tweakUpdateStrategyType(apps.OnDeleteStatefulSetStrategyType),
+		),
+		update: mkStatefulSet(&validPodTemplate,
+			tweakUpdateStrategyType(apps.RecreateStatefulSetStrategyType),
+		),
+		errs: field.ErrorList{
+			field.Forbidden(field.NewPath("spec", "updateStrategy", "type"), ""),
+		},
+		allowRecreateStrategy: true,
+	}, {
+		name: "switch from OnDelete to Recreate",
+		old: mkStatefulSet(&validPodTemplate,
+			tweakUpdateStrategyType(apps.OnDeleteStatefulSetStrategyType),
+		),
+		update: mkStatefulSet(&validPodTemplate,
+			tweakUpdateStrategyType(apps.RecreateStatefulSetStrategyType),
+		),
+		errs: field.ErrorList{
+			field.Forbidden(field.NewPath("spec", "updateStrategy", "type"), ""),
+		},
+		allowRecreateStrategy: true,
+	}, {
+		name: "feature gate disabled, old and new both use Recreate",
+		old: mkStatefulSet(&validPodTemplate,
+			tweakUpdateStrategyType(apps.RecreateStatefulSetStrategyType),
+		),
+		update: mkStatefulSet(&validPodTemplate,
+			tweakUpdateStrategyType(apps.RecreateStatefulSetStrategyType),
+		),
+	}, {
+		name: "feature gate disabled, old uses RollingUpdate, new sets Recreate",
+		old: mkStatefulSet(&validPodTemplate,
+			tweakUpdateStrategyType(apps.RollingUpdateStatefulSetStrategyType),
 		),
 		update: mkStatefulSet(&validPodTemplate,
 			tweakUpdateStrategyType(apps.RecreateStatefulSetStrategyType),
@@ -1414,7 +1450,7 @@ func TestValidateStatefulSetUpdate(t *testing.T) {
 		t.Run(testTitle, func(t *testing.T) {
 			testCase.old.ObjectMeta.ResourceVersion = "1"
 			testCase.update.ObjectMeta.ResourceVersion = "1"
-			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.StatefulSetRecreateStrategy, true)
+			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.StatefulSetRecreateStrategy, testCase.allowRecreateStrategy)
 			errs := ValidateStatefulSetUpdate(&testCase.update, &testCase.old, pod.GetValidationOptionsFromPodTemplate(&testCase.update.Spec.Template, &testCase.old.Spec.Template))
 			wantErrs := testCase.errs
 			if diff := cmp.Diff(wantErrs, errs, cmpOpts...); diff != "" {

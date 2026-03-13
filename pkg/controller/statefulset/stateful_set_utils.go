@@ -718,6 +718,12 @@ func isRecreateStrategyEnabled(set *apps.StatefulSet) bool {
 		utilfeature.DefaultFeatureGate.Enabled(features.StatefulSetRecreateStrategy)
 }
 
+// setRecreateProgressingCondition sets the Progressing condition on the status for the Recreate strategy.
+func setRecreateProgressingCondition(status *apps.StatefulSetStatus, reason, message string) {
+	condition := NewStatefulSetCondition(apps.StatefulSetProgressing, v1.ConditionTrue, reason, message)
+	SetStatefulSetCondition(status, *condition)
+}
+
 // NewStatefulSetCondition creates a new statefulset condition.
 func NewStatefulSetCondition(condType apps.StatefulSetConditionType, status v1.ConditionStatus, reason, message string) *apps.StatefulSetCondition {
 	return &apps.StatefulSetCondition{

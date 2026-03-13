@@ -131,6 +131,8 @@ func dropStatefulSetDisabledFields(newSS *apps.StatefulSet, oldSS *apps.Stateful
 			newSS.Spec.UpdateStrategy.RollingUpdate.MaxUnavailable = nil
 		}
 	}
+	// Drop Recreate strategy type when the feature gate is disabled and
+	// the old object does not already use it.
 	if !utilfeature.DefaultFeatureGate.Enabled(features.StatefulSetRecreateStrategy) && !recreateStrategyInUse(oldSS) {
 		if newSS.Spec.UpdateStrategy.Type == apps.RecreateStatefulSetStrategyType {
 			newSS.Spec.UpdateStrategy.Type = ""

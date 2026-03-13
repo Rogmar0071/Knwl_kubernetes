@@ -958,9 +958,8 @@ const (
 	// owner: @helayoty @galal-hussein
 	// kep: http://kep.k8s.io/3541
 	//
-	// A new Recreate update strategy to StatefulSets, mirroring the behavior of
-	// Deployments' Recreate strategy. This strategy deletes all pods, waits for full
-	// termination, then creates new pods according to podManagementPolicy.
+	// Introduces a new update strategy for recreate the StatefulSet, similar to
+	// the Deployments' Recreate strategy.
 	StatefulSetRecreateStrategy featuregate.Feature = "StatefulSetRecreateStrategy"
 
 	// owner: @liggitt
