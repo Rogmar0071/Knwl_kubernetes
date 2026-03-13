@@ -317,9 +317,19 @@ type createPodsOp struct {
 	// Optional
 	PersistentVolumeTemplatePath      *string
 	PersistentVolumeClaimTemplatePath *string
+
+	// SignatureLabelCardinality defines the max range value for the "signature" label random function.
+	// If positive, each pod will have a "signature" label with value "signature-label-<rand.Intn(cardinality)>".
+	// Optional
+	SignatureLabelCardinality int
+	// Template parameter for SignatureLabelCardinality.
+	SignatureLabelCardinalityParam string
 }
 
 func (cpo *createPodsOp) isValid(allowParameterization bool) error {
+	if allowParameterization && cpo.SignatureLabelCardinalityParam != "" && !isValidParameterizable(cpo.SignatureLabelCardinalityParam) {
+		return fmt.Errorf("invalid SignatureLabelCardinality=%d / SignatureLabelCardinalityParam=%q", cpo.SignatureLabelCardinality, cpo.SignatureLabelCardinalityParam)
+	}
 	if !isValidCount(allowParameterization, cpo.Count, cpo.CountParam) {
 		return fmt.Errorf("invalid Count=%d / CountParam=%q", cpo.Count, cpo.CountParam)
 	}
@@ -343,6 +353,13 @@ func (cpo *createPodsOp) collectsMetrics() bool {
 }
 
 func (cpo createPodsOp) patchParams(w *workload) (realOp, error) {
+	if cpo.SignatureLabelCardinalityParam != "" {
+		var err error
+		cpo.SignatureLabelCardinality, err = w.Params.get(cpo.SignatureLabelCardinalityParam[1:])
+		if err != nil {
+			return nil, err
+		}
+	}
 	if cpo.CountParam != "" {
 		var err error
 		cpo.Count, err = w.Params.get(cpo.CountParam[1:])

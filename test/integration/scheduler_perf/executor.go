@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/rand"
 	"os"
 	"runtime"
 	"strings"
@@ -840,9 +841,17 @@ func waitUntilPodsScheduledInNamespace(tCtx ktesting.TContext, podInformer corei
 }
 
 func getPodStrategy(cpo *createPodsOp) (testutils.TestPodCreateStrategy, error) {
-	podTemplate := testutils.StaticPodTemplate(makeBasePod())
+	var podTemplate testutils.PodTemplate
 	if cpo.PodTemplatePath != nil {
 		podTemplate = podTemplateFromFile(*cpo.PodTemplatePath)
+	} else {
+		podTemplate = testutils.StaticPodTemplate(makeBasePod())
+	}
+	if cpo.SignatureLabelCardinality > 0 {
+		podTemplate = &signatureLabelPodTemplate{
+			template:    podTemplate,
+			cardinality: cpo.SignatureLabelCardinality,
+		}
 	}
 	if cpo.PersistentVolumeClaimTemplatePath == nil {
 		return testutils.NewCustomCreatePodStrategy(podTemplate), nil
@@ -867,6 +876,26 @@ func (f nodeTemplateFromFile) GetNodeTemplate(index, count int) (*v1.Node, error
 		return nil, fmt.Errorf("parsing Node: %w", err)
 	}
 	return nodeSpec, nil
+}
+
+type signatureLabelPodTemplate struct {
+	template    testutils.PodTemplate
+	cardinality int
+}
+
+func (s *signatureLabelPodTemplate) GetPodTemplate(index, count int) (*v1.Pod, error) {
+	pod, err := s.template.GetPodTemplate(index, count)
+	if err != nil {
+		return nil, err
+	}
+	if s.cardinality > 0 {
+		pod = pod.DeepCopy()
+		if pod.Labels == nil {
+			pod.Labels = make(map[string]string)
+		}
+		pod.Labels["signature"] = fmt.Sprintf("signature-label-%d", rand.Intn(s.cardinality))
+	}
+	return pod, nil
 }
 
 type podTemplateFromFile string
