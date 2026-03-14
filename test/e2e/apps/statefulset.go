@@ -1299,6 +1299,9 @@ var _ = SIGDescribe("StatefulSet", func() {
 				update.Spec.Template.Spec.Containers[0].Image = newImage
 			})
 			framework.ExpectNoError(err)
+
+			ginkgo.By("Creating a new revision")
+			ss = waitForStatus(ctx, c, ss)
 			ss, pods = waitForRecreateUpdate(ctx, c, ss)
 
 			ginkgo.By("Verifying StatefulSet status reflects completed update")
@@ -1371,6 +1374,9 @@ var _ = SIGDescribe("StatefulSet", func() {
 				update.Spec.Template.Spec.Containers[0].Image = newImage
 			})
 			framework.ExpectNoError(err)
+
+			ginkgo.By("Creating a new revision")
+			ss = waitForStatus(ctx, c, ss)
 			ss, pods = waitForRecreateUpdate(ctx, c, ss)
 
 			ginkgo.By("Verifying StatefulSet status reflects completed update")
