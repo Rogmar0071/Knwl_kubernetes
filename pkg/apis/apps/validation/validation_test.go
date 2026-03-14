@@ -847,10 +847,13 @@ func TestValidateStatefulSet(t *testing.T) {
 		}
 
 		t.Run(testTitle, func(t *testing.T) {
-			if testCase.allowRecreateUpdateStrategy {
-				featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.StatefulSetRecreateStrategy, true)
+			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.StatefulSetRecreateStrategy, testCase.allowRecreateUpdateStrategy)
+			setOpts := StatefulSetValidationOptions{
+				AllowInvalidServiceName:          false, // require valid serviceNames in new StatefulSets
+				AllowStatefulSetRecreateStrategy: testCase.allowRecreateUpdateStrategy,
 			}
-			errs := ValidateStatefulSet(&testCase.set, pod.GetValidationOptionsFromPodTemplate(&testCase.set.Spec.Template, nil))
+
+			errs := ValidateStatefulSet(&testCase.set, setOpts, pod.GetValidationOptionsFromPodTemplate(&testCase.set.Spec.Template, nil))
 			wantErrs := testCase.errs
 			if diff := cmp.Diff(wantErrs, errs, cmpOpts...); diff != "" {
 				t.Errorf("Unexpected validation errors (-want,+got):\n%s", diff)
@@ -1172,11 +1175,11 @@ func TestValidateStatefulSetUpdate(t *testing.T) {
 	}
 
 	type testCase struct {
-		name                  string
-		old                   apps.StatefulSet
-		update                apps.StatefulSet
-		errs                  field.ErrorList
-		allowRecreateStrategy bool
+		name                        string
+		old                         apps.StatefulSet
+		update                      apps.StatefulSet
+		errs                        field.ErrorList
+		allowRecreateUpdateStrategy bool
 	}
 
 	successCases := []testCase{{
@@ -1362,7 +1365,7 @@ func TestValidateStatefulSetUpdate(t *testing.T) {
 		errs: field.ErrorList{
 			field.Forbidden(field.NewPath("spec", "updateStrategy", "type"), ""),
 		},
-		allowRecreateStrategy: true,
+		allowRecreateUpdateStrategy: true,
 	}, {
 		name: "switch from Recreate to RollingUpdate",
 		old: mkStatefulSet(&validPodTemplate,
@@ -1374,7 +1377,7 @@ func TestValidateStatefulSetUpdate(t *testing.T) {
 		errs: field.ErrorList{
 			field.Forbidden(field.NewPath("spec", "updateStrategy", "type"), ""),
 		},
-		allowRecreateStrategy: true,
+		allowRecreateUpdateStrategy: true,
 	}, {
 		name: "switch from Recreate to OnDelete",
 		old: mkStatefulSet(&validPodTemplate,
@@ -1386,7 +1389,7 @@ func TestValidateStatefulSetUpdate(t *testing.T) {
 		errs: field.ErrorList{
 			field.Forbidden(field.NewPath("spec", "updateStrategy", "type"), ""),
 		},
-		allowRecreateStrategy: true,
+		allowRecreateUpdateStrategy: true,
 	}, {
 		name: "switch from OnDelete to Recreate",
 		old: mkStatefulSet(&validPodTemplate,
@@ -1398,7 +1401,7 @@ func TestValidateStatefulSetUpdate(t *testing.T) {
 		errs: field.ErrorList{
 			field.Forbidden(field.NewPath("spec", "updateStrategy", "type"), ""),
 		},
-		allowRecreateStrategy: true,
+		allowRecreateUpdateStrategy: true,
 	}, {
 		name: "switch from OnDelete to Recreate",
 		old: mkStatefulSet(&validPodTemplate,
@@ -1410,7 +1413,7 @@ func TestValidateStatefulSetUpdate(t *testing.T) {
 		errs: field.ErrorList{
 			field.Forbidden(field.NewPath("spec", "updateStrategy", "type"), ""),
 		},
-		allowRecreateStrategy: true,
+		allowRecreateUpdateStrategy: true,
 	}, {
 		name: "feature gate disabled, old and new both use Recreate",
 		old: mkStatefulSet(&validPodTemplate,
@@ -1450,8 +1453,15 @@ func TestValidateStatefulSetUpdate(t *testing.T) {
 		t.Run(testTitle, func(t *testing.T) {
 			testCase.old.ObjectMeta.ResourceVersion = "1"
 			testCase.update.ObjectMeta.ResourceVersion = "1"
-			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.StatefulSetRecreateStrategy, testCase.allowRecreateStrategy)
-			errs := ValidateStatefulSetUpdate(&testCase.update, &testCase.old, pod.GetValidationOptionsFromPodTemplate(&testCase.update.Spec.Template, &testCase.old.Spec.Template))
+			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.StatefulSetRecreateStrategy, testCase.allowRecreateUpdateStrategy)
+
+			setOpts := StatefulSetValidationOptions{
+				AllowInvalidServiceName:          true, // serviceName is immutable, tolerate existing invalid names on update
+				SkipValidateVolumeClaimTemplates: true, // volumeClaimTemplates are immutable, tolerate previously persisted invalid values on update
+				AllowStatefulSetRecreateStrategy: utilfeature.DefaultFeatureGate.Enabled(features.StatefulSetRecreateStrategy) ||
+					testCase.old.Spec.UpdateStrategy.Type == apps.RecreateStatefulSetStrategyType,
+			}
+			errs := ValidateStatefulSetUpdate(&testCase.update, &testCase.old, setOpts, pod.GetValidationOptionsFromPodTemplate(&testCase.update.Spec.Template, &testCase.old.Spec.Template))
 			wantErrs := testCase.errs
 			if diff := cmp.Diff(wantErrs, errs, cmpOpts...); diff != "" {
 				t.Errorf("Unexpected validation errors (-want,+got):\n%s", diff)

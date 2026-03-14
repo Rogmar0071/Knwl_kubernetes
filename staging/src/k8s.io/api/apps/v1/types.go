@@ -112,8 +112,10 @@ const (
 	OnDeleteStatefulSetStrategyType StatefulSetUpdateStrategyType = "OnDelete"
 	// RecreateStatefulSetStrategyType indicates that all existing pods will be
 	// deleted and fully terminated before any new-revision pods are created.
-	// This ensures that no two pods with different revisions exist at the same
-	// time. PersistentVolumeClaims are preserved across the recreate.
+	// This ensures that old and new revision Pods never run at the same time.
+	// This is an alpha type and requires enabling StatefulSetRecreateStrategy feature gate.
+	//
+	// +featureGate=StatefulSetRecreateStrategy
 	RecreateStatefulSetStrategyType StatefulSetUpdateStrategyType = "Recreate"
 )
 
@@ -325,9 +327,8 @@ type StatefulSetStatus struct {
 type StatefulSetConditionType string
 
 const (
-	// Progressing means the StatefulSet is progressing through a Recreate update.
-	// This condition is set when old-revision pods are being deleted, when
-	// new-revision pods are being created, or when the recreate has completed.
+	// StatefulSetProgressing means the StatefulSet is progressing through an update.
+	// This condition is an alpha type and requires enabling StatefulSetRecreateStrategy feature gate.
 	StatefulSetProgressing StatefulSetConditionType = "Progressing"
 )
 

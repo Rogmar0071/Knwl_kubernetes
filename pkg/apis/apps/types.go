@@ -92,7 +92,9 @@ const (
 	// RecreateStatefulSetStrategyType indicates that all existing pods will be
 	// deleted and fully terminated before any new-revision pods are created.
 	// This ensures that old and new revision Pods never run at the same time.
-	// It is gated by the StatefulSetRecreateStrategy feature gate.
+	// This is an alpha type and requires enabling StatefulSetRecreateStrategy feature gate.
+	//
+	// +featureGate=StatefulSetRecreateStrategy
 	RecreateStatefulSetStrategyType StatefulSetUpdateStrategyType = "Recreate"
 )
 
@@ -300,6 +302,7 @@ type StatefulSetConditionType string
 
 const (
 	// StatefulSetProgressing means the StatefulSet is progressing through an update.
+	// This condition is an alpha type and requires enabling StatefulSetRecreateStrategy feature gate.
 	StatefulSetProgressing StatefulSetConditionType = "Progressing"
 )
 
