@@ -49,6 +49,15 @@ const (
 	// RecreateCompletedReason is set on the Progressing condition when all pods
 	// have been recreated with the update revision and are ready.
 	RecreateCompletedReason = "RecreateCompleted"
+	// RollingUpdateInProgressReason is set on the Progressing condition when
+	// pods are being updated via the RollingUpdate strategy.
+	RollingUpdateInProgressReason = "RollingUpdateInProgress"
+	// RollingUpdateCompletedReason is set on the Progressing condition when all
+	// pods have been updated via the RollingUpdate strategy.
+	RollingUpdateCompletedReason = "RollingUpdateCompleted"
+	// OnDeleteUpdatePendingReason is set on the Progressing condition when
+	// an update is pending and pods need to be manually deleted.
+	OnDeleteUpdatePendingReason = "OnDeleteUpdatePending"
 )
 
 var patchCodec = scheme.Codecs.LegacyCodec(apps.SchemeGroupVersion)
@@ -646,11 +655,11 @@ func inconsistentStatus(set *apps.StatefulSet, status *apps.StatefulSetStatus) b
 		status.UpdateRevision != set.Status.UpdateRevision
 }
 
-// completeRollingUpdate completes a rolling update when all of set's replica Pods have been updated
+// completeUpdate completes an update when all of set's replica Pods have been updated
 // to the updateRevision. status's currentRevision is set to updateRevision and its' updateRevision
 // is set to the empty string. status's currentReplicas is set to updateReplicas and its updateReplicas
 // are set to 0.
-func completeRollingUpdate(set *apps.StatefulSet, status *apps.StatefulSetStatus) {
+func completeUpdate(set *apps.StatefulSet, status *apps.StatefulSetStatus) {
 	if (set.Spec.UpdateStrategy.Type == apps.RollingUpdateStatefulSetStrategyType ||
 		set.Spec.UpdateStrategy.Type == apps.RecreateStatefulSetStrategyType) &&
 		status.UpdatedReplicas == *set.Spec.Replicas &&
@@ -658,6 +667,14 @@ func completeRollingUpdate(set *apps.StatefulSet, status *apps.StatefulSetStatus
 		status.Replicas == *set.Spec.Replicas {
 		status.CurrentReplicas = status.UpdatedReplicas
 		status.CurrentRevision = status.UpdateRevision
+		if GetStatefulSetCondition(*status, apps.StatefulSetProgressing) != nil {
+			switch set.Spec.UpdateStrategy.Type {
+			case apps.RollingUpdateStatefulSetStrategyType:
+				setProgressingCondition(status, RollingUpdateCompletedReason, "All pods have been updated")
+			case apps.RecreateStatefulSetStrategyType:
+				setProgressingCondition(status, RecreateCompletedReason, "All pods recreated successfully")
+			}
+		}
 	}
 }
 
@@ -718,8 +735,11 @@ func isRecreateStrategyEnabled(set *apps.StatefulSet) bool {
 		utilfeature.DefaultFeatureGate.Enabled(features.StatefulSetRecreateStrategy)
 }
 
-// setRecreateProgressingCondition sets the Progressing condition on the status for the Recreate strategy.
-func setRecreateProgressingCondition(status *apps.StatefulSetStatus, reason, message string) {
+// setProgressingCondition sets the Progressing condition on the status.
+func setProgressingCondition(status *apps.StatefulSetStatus, reason, message string) {
+	if !utilfeature.DefaultFeatureGate.Enabled(features.StatefulSetRecreateStrategy) {
+		return
+	}
 	condition := NewStatefulSetCondition(apps.StatefulSetProgressing, v1.ConditionTrue, reason, message)
 	SetStatefulSetCondition(status, *condition)
 }

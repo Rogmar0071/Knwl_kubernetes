@@ -1847,7 +1847,7 @@ func TestCompleteRollingUpdateWithRecreateStrategy(t *testing.T) {
 		UpdateRevision:  "new-revision",
 	}
 
-	completeRollingUpdate(set, &set.Status)
+	completeUpdate(set, &set.Status)
 
 	if set.Status.CurrentRevision != set.Status.UpdateRevision {
 		t.Errorf("Expected currentRevision to match updatedRevision %s got %s", set.Status.UpdateRevision, set.Status.CurrentRevision)

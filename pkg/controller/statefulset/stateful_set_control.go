@@ -664,7 +664,7 @@ func (ssc *defaultStatefulSetControl) updateStatefulSet(ctx context.Context, set
 			return &status, nil
 		}
 		if currentRevision.Name != updateRevision.Name {
-			setRecreateProgressingCondition(&status, RecreateInProgressReason, "Waiting for new-revision pods to be created")
+			setProgressingCondition(&status, RecreateInProgressReason, "Waiting for new-revision pods to be created")
 		}
 	}
 
@@ -711,15 +711,19 @@ func (ssc *defaultStatefulSetControl) updateStatefulSet(ctx context.Context, set
 
 	// For the Recreate strategy we return before rolling update deletion process
 	if isRecreateStrategyEnabled(set) {
-		if currentRevision.Name != updateRevision.Name {
-			setRecreateProgressingCondition(&status, RecreateCompletedReason, "All pods recreated successfully")
-		}
 		return &status, nil
 	}
 
 	// for the OnDelete strategy we short circuit. Pods will be updated when they are manually deleted.
 	if set.Spec.UpdateStrategy.Type == apps.OnDeleteStatefulSetStrategyType {
+		// we add the Progressing condition to on delete if the feature gate is enabled
+		setProgressingCondition(&status, OnDeleteUpdatePendingReason, "Waiting for pods to be manually deleted to complete the update")
 		return &status, nil
+	}
+
+	// we add the Progressing condition for rolling update
+	if set.Spec.UpdateStrategy.Type == apps.RollingUpdateStatefulSetStrategyType && currentRevision.Name != updateRevision.Name {
+		setProgressingCondition(&status, RollingUpdateInProgressReason, "Pods are being updated via rolling update")
 	}
 
 	if utilfeature.DefaultFeatureGate.Enabled(features.MaxUnavailableStatefulSet) {
@@ -796,13 +800,13 @@ func (ssc *defaultStatefulSetControl) recreateDeleteAndWait(ctx context.Context,
 	}
 
 	if deletedPods {
-		setRecreateProgressingCondition(status, RecreateInProgressReason, "Deleting old-revision pods")
+		setProgressingCondition(status, RecreateInProgressReason, "Deleting old-revision pods")
 		return false, nil
 	}
 
 	// if no deletion happens but pods are still terminating we still wait with different message to the condition
 	if terminatingPods {
-		setRecreateProgressingCondition(status, RecreateInProgressReason, "Waiting for old-revision pods to terminate")
+		setProgressingCondition(status, RecreateInProgressReason, "Waiting for old-revision pods to terminate")
 		return false, nil
 	}
 
@@ -886,7 +890,7 @@ func (ssc *defaultStatefulSetControl) updateStatefulSetStatus(
 	set *apps.StatefulSet,
 	status *apps.StatefulSetStatus) error {
 	// complete any in progress rolling update if necessary
-	completeRollingUpdate(set, status)
+	completeUpdate(set, status)
 
 	if utilfeature.DefaultFeatureGate.Enabled(features.MaxUnavailableStatefulSet) {
 		// Update metrics - this ensures metrics are always updated regardless of update strategy
