@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -209,6 +211,34 @@ func TestRunOp(t *testing.T) {
 			},
 			expectedFailure: true,
 		},
+		{
+			name: "Create Pods with Signature Labels from File",
+			op: &createPodsOp{
+				Opcode: createPodsOpcode,
+				Count:  3,
+				PodTemplatePath: createObjTemplateFile(t,
+					&v1.Pod{
+						ObjectMeta: metav1.ObjectMeta{
+							Name: "custom-pod-{{.Index}}",
+						},
+						Spec: v1.PodSpec{
+							Containers: []v1.Container{
+								{
+									Name:  "container",
+									Image: "pause",
+								},
+							},
+						},
+					},
+				),
+				SkipWaitToCompletion:      true,
+				SignatureLabelCardinality: 2,
+			},
+			verifyFuncs: []verifyFunc{
+				verifyCount(3),
+				verifyPodLabel("signature", 2),
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -259,8 +289,54 @@ func verifyCount(expectedCount int) verifyFunc {
 			if got := len(nodes.Items); got != expectedCount {
 				return fmt.Errorf("unexpected node count: got %d, want %d", got, expectedCount)
 			}
+		case *createPodsOp:
+			pods, err := tCtx.Client().CoreV1().Pods(metav1.NamespaceAll).List(context.Background(), metav1.ListOptions{})
+			if err != nil {
+				return fmt.Errorf("failed to list pods: %w", err)
+			}
+			if got := len(pods.Items); got != expectedCount {
+				return fmt.Errorf("unexpected pod count: got %d, want %d", got, expectedCount)
+			}
 		default:
 			return fmt.Errorf("verifyCount doesn't support this operation type: %T", op)
+		}
+		return nil
+	}
+}
+
+func verifyPodLabel(key string, cardinality int) verifyFunc {
+	return func(t *testing.T, tCtx ktesting.TContext, op realOp) error {
+		labelPrefix := "signature-label-"
+		verifySignature := func(label string) error {
+			val, ok := strings.CutPrefix(label, labelPrefix)
+			if !ok {
+				return fmt.Errorf("label %q doesn't have prefix %q", label, labelPrefix)
+			}
+			valInt, err := strconv.Atoi(val)
+			if err != nil {
+				return fmt.Errorf("label %q doesn't have integer suffix", label)
+			}
+			if valInt < 0 || valInt >= cardinality {
+				return fmt.Errorf("label %q has value %d which is out of range [0, %d)", label, valInt, cardinality)
+			}
+			return nil
+		}
+
+		pods, err := tCtx.Client().CoreV1().Pods(metav1.NamespaceAll).List(tCtx, metav1.ListOptions{})
+		if err != nil {
+			return err
+		}
+		if len(pods.Items) == 0 {
+			return fmt.Errorf("no pods found")
+		}
+		for _, pod := range pods.Items {
+			val, ok := pod.Labels[key]
+			if !ok {
+				return fmt.Errorf("pod %s missing label %s", pod.Name, key)
+			}
+			if err := verifySignature(val); err != nil {
+				return err
+			}
 		}
 		return nil
 	}
@@ -407,7 +483,7 @@ func createObjTemplateFile(t *testing.T, obj any) *string {
 	}()
 
 	switch obj := obj.(type) {
-	case *v1.Node:
+	case *v1.Node, *v1.Pod:
 		if err := json.NewEncoder(f).Encode(obj); err != nil {
 			t.Fatalf("Failed to encode the template to %s: %v", templateFile, err)
 		}
