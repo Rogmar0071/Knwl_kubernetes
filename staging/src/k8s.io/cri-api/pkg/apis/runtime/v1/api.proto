@@ -1092,8 +1092,34 @@ message LinuxContainerSecurityContext {
     //   <full-path-to-profile> is the full path of the profile.
     // Default: "", which is identical with unconfined.
     string seccomp_profile_path = 10 [deprecated=true];
+    // Ulimits specifies the ulimits for the container.
+    // Each element maps to a system ulimit setting.
+    // Duplicate ulimit names are not allowed.
+    // A value of -1 means unlimited for all names except "nofile".
+    // For "nofile", a value of -1 is converted to 1048576.
+    // The maximum allowed value is the maximum int64 value.
+    repeated Ulimit ulimits = 18;
 }
 
+// Ulimit corresponds to a ulimit setting on a Linux system.
+message Ulimit {
+    // Name of the ulimit to be set.
+    // e.g. "nofile", "nproc", "core".
+    // Names must be unique within LinuxContainerSecurityContext.ulimits.
+    string name = 1;
+
+    // Hard is the hard limit for the ulimit type.
+    // A value of -1 means unlimited for all names except "nofile".
+    // For "nofile", a value of -1 is converted to 1048576.
+    // The maximum allowed value is the maximum int64 value.
+    int64 hard = 2;
+
+    // Soft is the soft limit for the ulimit type.
+    // A value of -1 means unlimited for all names except "nofile".
+    // For "nofile", a value of -1 is converted to 1048576.
+    // The maximum allowed value is the maximum int64 value.
+    int64 soft = 3;
+}
 // LinuxContainerConfig contains platform-specific configuration for
 // Linux-based containers.
 message LinuxContainerConfig {
@@ -1875,6 +1901,8 @@ message RuntimeFeatures {
     // user_namespaces_host_network is set to true if the runtime supports containers using both
     // host network and user namespace simultaneously.
     bool user_namespaces_host_network = 2;
+    // Container_ulimits is set to true if the runtime supports Ulimit.
+    bool Container_ulimits = 3;
 }
 
 message StatusResponse {
