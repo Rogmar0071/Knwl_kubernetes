@@ -271,7 +271,7 @@ func newDeviceTaintEvictionController(ctx context.Context, controllerContext Con
 		controllerContext.InformerFactory.Core().V1().Pods(),
 		controllerContext.InformerFactory.Resource().V1().ResourceClaims(),
 		controllerContext.InformerFactory.Resource().V1().ResourceSlices(),
-		controllerContext.InformerFactory.Resource().V1alpha3().DeviceTaintRules(),
+		controllerContext.InformerFactory.Resource().V1beta2().DeviceTaintRules(),
 		controllerContext.InformerFactory.Resource().V1().DeviceClasses(),
 		controllerName,
 	)
@@ -383,7 +383,7 @@ func newPersistentVolumeAttachDetachController(ctx context.Context, controllerCo
 		csiDriverInformer,
 		controllerContext.InformerFactory.Storage().V1().VolumeAttachments(),
 		plugins,
-		GetDynamicPluginProber(controllerContext.ComponentConfig.PersistentVolumeBinderController.VolumeConfiguration),
+		GetDynamicPluginProber(ctx, controllerContext.ComponentConfig.PersistentVolumeBinderController.VolumeConfiguration),
 		controllerContext.ComponentConfig.AttachDetachController.DisableAttachDetachReconcilerSync,
 		controllerContext.ComponentConfig.AttachDetachController.ReconcilerSyncLoopPeriod.Duration,
 		controllerContext.ComponentConfig.AttachDetachController.DisableForceDetachOnTimeout,
@@ -423,7 +423,7 @@ func newPersistentVolumeExpanderController(ctx context.Context, controllerContex
 		controllerContext.InformerFactory.Core().V1().PersistentVolumeClaims(),
 		plugins,
 		csiTranslator,
-		csimigration.NewPluginManager(csiTranslator, utilfeature.DefaultFeatureGate),
+		csimigration.NewPluginManager(csiTranslator),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to init volume expand controller: %w", err)
@@ -460,8 +460,6 @@ func newEphemeralVolumeController(ctx context.Context, controllerContext Control
 	}, controllerName), nil
 }
 
-const defaultResourceClaimControllerWorkers = 50
-
 func newResourceClaimControllerDescriptor() *ControllerDescriptor {
 	return &ControllerDescriptor{
 		name:        names.ResourceClaimController,
@@ -494,7 +492,7 @@ func newResourceClaimController(ctx context.Context, controllerContext Controlle
 	}
 
 	return newControllerLoop(func(ctx context.Context) {
-		ephemeralController.Run(ctx, defaultResourceClaimControllerWorkers)
+		ephemeralController.Run(ctx, int(controllerContext.ComponentConfig.ResourceClaimController.ConcurrentSyncs))
 	}, controllerName), nil
 }
 
@@ -597,7 +595,10 @@ func newResourceQuotaController(ctx context.Context, controllerContext Controlle
 
 	discoveryFunc := resourceQuotaControllerDiscoveryClient.ServerPreferredNamespacedResources
 	listerFuncForResource := generic.ListerFuncForResourceFunc(controllerContext.InformerFactory.ForResource)
-	quotaConfiguration := quotainstall.NewQuotaConfigurationForControllers(listerFuncForResource, controllerContext.InformerFactory)
+	quotaConfiguration, err := quotainstall.NewQuotaConfigurationForControllers(listerFuncForResource, controllerContext.InformerFactory)
+	if err != nil {
+		return nil, err
+	}
 
 	resourceQuotaControllerOptions := &resourcequotacontroller.ControllerOptions{
 		QuotaClient:               resourceQuotaControllerClient.CoreV1(),
@@ -1136,7 +1137,7 @@ func newSELinuxWarningController(ctx context.Context, controllerContext Controll
 		controllerContext.InformerFactory.Core().V1().PersistentVolumes(),
 		csiDriverInformer,
 		plugins,
-		GetDynamicPluginProber(controllerContext.ComponentConfig.PersistentVolumeBinderController.VolumeConfiguration),
+		GetDynamicPluginProber(ctx, controllerContext.ComponentConfig.PersistentVolumeBinderController.VolumeConfiguration),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to start SELinux warning controller: %w", err)

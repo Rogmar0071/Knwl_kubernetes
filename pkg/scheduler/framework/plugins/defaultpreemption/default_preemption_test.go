@@ -450,12 +450,13 @@ func TestPostFilter(t *testing.T) {
 					frameworkruntime.WithSnapshotSharedLister(internalcache.NewSnapshot(tt.pods, tt.nodes)),
 					frameworkruntime.WithLogger(logger),
 					frameworkruntime.WithWaitingPods(frameworkruntime.NewWaitingPodsMap()),
+					frameworkruntime.WithPodsInPreBind(frameworkruntime.NewPodsInPreBindMap()),
 				)
 				if err != nil {
 					t.Fatal(err)
 				}
 				if asyncAPICallsEnabled {
-					cache := internalcache.New(ctx, 100*time.Millisecond, apiDispatcher)
+					cache := internalcache.New(ctx, apiDispatcher, false)
 					f.SetAPICacher(apicache.New(nil, cache))
 				}
 
@@ -1847,6 +1848,7 @@ func TestPodEligibleToPreemptOthers(t *testing.T) {
 		pods                []*v1.Pod
 		nodes               []string
 		nominatedNodeStatus *fwk.Status
+		features            feature.Features
 		expected            bool
 	}{
 		{
@@ -1888,6 +1890,18 @@ func TestPodEligibleToPreemptOthers(t *testing.T) {
 			nodes:    []string{"node1"},
 			expected: true,
 		},
+		{
+			name:     "Pod with WorkloadRef with TAS disabled",
+			pod:      st.MakePod().Name("p_with_podgroup").PodGroupName("foo").Obj(),
+			features: feature.Features{EnableTopologyAwareWorkloadScheduling: false},
+			expected: true,
+		},
+		{
+			name:     "Pod with WorkloadRef with TAS enabled",
+			pod:      st.MakePod().Name("p_with_podgroup").PodGroupName("foo").Obj(),
+			features: feature.Features{EnableTopologyAwareWorkloadScheduling: true},
+			expected: false,
+		},
 	}
 
 	for _, test := range tests {
@@ -1918,7 +1932,7 @@ func TestPodEligibleToPreemptOthers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			pl, err := New(ctx, getDefaultDefaultPreemptionArgs(), f, feature.Features{})
+			pl, err := New(ctx, getDefaultDefaultPreemptionArgs(), f, test.features)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2169,7 +2183,7 @@ func TestPreempt(t *testing.T) {
 						defer apiDispatcher.Close()
 					}
 
-					cache := internalcache.New(ctx, time.Duration(0), apiDispatcher)
+					cache := internalcache.New(ctx, apiDispatcher, false)
 					for _, pod := range testPods {
 						if err := cache.AddPod(logger, pod.DeepCopy()); err != nil {
 							t.Fatalf("Failed to add pod %s: %v", pod.Name, err)
@@ -2217,6 +2231,7 @@ func TestPreempt(t *testing.T) {
 						frameworkruntime.WithSnapshotSharedLister(internalcache.NewSnapshot(testPods, nodes)),
 						frameworkruntime.WithInformerFactory(informerFactory),
 						frameworkruntime.WithWaitingPods(waitingPods),
+						frameworkruntime.WithPodsInPreBind(frameworkruntime.NewPodsInPreBindMap()),
 						frameworkruntime.WithLogger(logger),
 						frameworkruntime.WithPodActivator(&fakePodActivator{}),
 					)

@@ -199,6 +199,8 @@ type validateFunc func(
 	runtimeCELCostBudget int64,
 	authz authorizer.Authorizer) validating.ValidateResult
 
+func (f validateFunc) CompileError() error { return nil }
+
 type fakeCompiler struct {
 	ValidateFuncs map[types.NamespacedName]validating.Validator
 
@@ -269,7 +271,7 @@ func (f *fakeMatcher) ValidateInitialization() error {
 	return nil
 }
 
-func (f *fakeMatcher) GetNamespace(name string) (*v1.Namespace, error) {
+func (f *fakeMatcher) GetNamespace(ctx context.Context, name string) (*v1.Namespace, error) {
 	return nil, nil
 }
 

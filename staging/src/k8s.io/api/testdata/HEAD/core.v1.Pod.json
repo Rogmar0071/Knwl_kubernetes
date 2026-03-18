@@ -1789,10 +1789,8 @@
       ]
     },
     "hostnameOverride": "hostnameOverrideValue",
-    "workloadRef": {
-      "name": "nameValue",
-      "podGroup": "podGroupValue",
-      "podGroupReplicaKey": "podGroupReplicaKeyValue"
+    "schedulingGroup": {
+      "podGroupName": "podGroupNameValue"
     }
   },
   "status": {
@@ -1892,7 +1890,12 @@
             "name": "nameValue",
             "mountPath": "mountPathValue",
             "readOnly": true,
-            "recursiveReadOnly": "recursiveReadOnlyValue"
+            "recursiveReadOnly": "recursiveReadOnlyValue",
+            "volumeStatus": {
+              "image": {
+                "imageRef": "imageRefValue"
+              }
+            }
           }
         ],
         "user": {
@@ -1910,7 +1913,8 @@
             "resources": [
               {
                 "resourceID": "resourceIDValue",
-                "health": "healthValue"
+                "health": "healthValue",
+                "message": "messageValue"
               }
             ]
           }
@@ -1985,7 +1989,12 @@
             "name": "nameValue",
             "mountPath": "mountPathValue",
             "readOnly": true,
-            "recursiveReadOnly": "recursiveReadOnlyValue"
+            "recursiveReadOnly": "recursiveReadOnlyValue",
+            "volumeStatus": {
+              "image": {
+                "imageRef": "imageRefValue"
+              }
+            }
           }
         ],
         "user": {
@@ -2003,7 +2012,8 @@
             "resources": [
               {
                 "resourceID": "resourceIDValue",
-                "health": "healthValue"
+                "health": "healthValue",
+                "message": "messageValue"
               }
             ]
           }
@@ -2079,7 +2089,12 @@
             "name": "nameValue",
             "mountPath": "mountPathValue",
             "readOnly": true,
-            "recursiveReadOnly": "recursiveReadOnlyValue"
+            "recursiveReadOnly": "recursiveReadOnlyValue",
+            "volumeStatus": {
+              "image": {
+                "imageRef": "imageRefValue"
+              }
+            }
           }
         ],
         "user": {
@@ -2097,7 +2112,8 @@
             "resources": [
               {
                 "resourceID": "resourceIDValue",
-                "health": "healthValue"
+                "health": "healthValue",
+                "message": "messageValue"
               }
             ]
           }
@@ -2121,6 +2137,23 @@
         }
       ],
       "resourceClaimName": "resourceClaimNameValue"
+    },
+    "allocatedResources": {
+      "allocatedResourcesKey": "0"
+    },
+    "resources": {
+      "limits": {
+        "limitsKey": "0"
+      },
+      "requests": {
+        "requestsKey": "0"
+      },
+      "claims": [
+        {
+          "name": "nameValue",
+          "request": "requestValue"
+        }
+      ]
     }
   }
 }

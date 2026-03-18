@@ -37,9 +37,11 @@ import (
 	v1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apiresource "k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apiruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/version"
 	"k8s.io/apimachinery/pkg/util/wait"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"k8s.io/client-go/informers"
@@ -53,6 +55,8 @@ import (
 	"k8s.io/dynamic-resource-allocation/deviceclass/extendedresourcecache"
 	resourceslicetracker "k8s.io/dynamic-resource-allocation/resourceslice/tracker"
 	"k8s.io/dynamic-resource-allocation/structured"
+	"k8s.io/dynamic-resource-allocation/structured/schedulerapi"
+	"k8s.io/klog/v2"
 	kubeschedulerconfigv1 "k8s.io/kube-scheduler/config/v1"
 	fwk "k8s.io/kube-scheduler/framework"
 	"k8s.io/kubernetes/pkg/features"
@@ -80,10 +84,12 @@ var (
 	node3Name                    = "worker-3"
 	driver                       = "some-driver"
 	driver2                      = "some-driver-2"
+	sharedDeviceName             = "shared-instance"
 	podName                      = "my-pod"
 	podUID                       = "1234"
 	resourceName                 = "my-resource"
 	resourceName2                = resourceName + "-2"
+	capacityName                 = resourceapi.QualifiedName("my-cap")
 	claimName                    = podName + "-" + resourceName
 	claimName2                   = podName + "-" + resourceName2
 	className                    = "my-resource-class"
@@ -274,6 +280,54 @@ var (
 				Pool:    nodeName,
 				Device:  "instance-1",
 				Request: "req-1",
+			}},
+		},
+		NodeSelector: func() *v1.NodeSelector {
+			return st.MakeNodeSelector().In("metadata.name", []string{nodeName}, st.NodeSelectorTypeMatchFields).Obj()
+		}(),
+	}
+	allocationResultWithSharedDevice = &resourceapi.AllocationResult{
+		Devices: resourceapi.DeviceAllocationResult{
+			Results: []resourceapi.DeviceRequestAllocationResult{{
+				Driver:  driver,
+				Pool:    nodeName,
+				Device:  sharedDeviceName,
+				Request: "req-1",
+				ShareID: ptr.To(types.UID("share-123")), // Shared device allocation
+			}},
+		},
+		NodeSelector: func() *v1.NodeSelector {
+			return st.MakeNodeSelector().In("metadata.name", []string{nodeName}, st.NodeSelectorTypeMatchFields).Obj()
+		}(),
+	}
+	allocationResultWithConsumedCapacity = &resourceapi.AllocationResult{
+		Devices: resourceapi.DeviceAllocationResult{
+			Results: []resourceapi.DeviceRequestAllocationResult{{
+				Driver:  driver,
+				Pool:    nodeName,
+				Device:  sharedDeviceName,
+				Request: "req-1",
+				ShareID: ptr.To(types.UID("share-123")), // Shared device allocation
+				ConsumedCapacity: map[resourceapi.QualifiedName]apiresource.Quantity{
+					capacityName: apiresource.MustParse("1"),
+				},
+			}},
+		},
+		NodeSelector: func() *v1.NodeSelector {
+			return st.MakeNodeSelector().In("metadata.name", []string{nodeName}, st.NodeSelectorTypeMatchFields).Obj()
+		}(),
+	}
+	allocationResultWithConsumedCapacity2 = &resourceapi.AllocationResult{
+		Devices: resourceapi.DeviceAllocationResult{
+			Results: []resourceapi.DeviceRequestAllocationResult{{
+				Driver:  driver,
+				Pool:    nodeName,
+				Device:  sharedDeviceName,
+				Request: "req-1",
+				ShareID: ptr.To(types.UID("share-456")), // Shared device allocation
+				ConsumedCapacity: map[resourceapi.QualifiedName]apiresource.Quantity{
+					capacityName: apiresource.MustParse("1"),
+				},
 			}},
 		},
 		NodeSelector: func() *v1.NodeSelector {
@@ -517,6 +571,15 @@ var (
 	allocatedClaimWithGoodTopology = st.FromResourceClaim(allocatedClaim).
 					Allocation(&resourceapi.AllocationResult{NodeSelector: st.MakeNodeSelector().In("kubernetes.io/hostname", []string{nodeName}, st.NodeSelectorTypeMatchExpressions).Obj()}).
 					Obj()
+	allocatedClaimWithSharedDevice = st.FromResourceClaim(pendingClaim).
+					Allocation(allocationResultWithSharedDevice).
+					Obj()
+	allocatedClaimWithConsumedCapacity = st.FromResourceClaim(pendingClaim).
+						Allocation(allocationResultWithConsumedCapacity).
+						Obj()
+	allocatedClaimWithConsumedCapacity2 = st.FromResourceClaim(pendingClaim).
+						Allocation(allocationResultWithConsumedCapacity2).
+						Obj()
 	otherClaim = st.MakeResourceClaim().
 			Name("not-my-claim").
 			Namespace(namespace).
@@ -525,6 +588,11 @@ var (
 	otherAllocatedClaim = st.FromResourceClaim(otherClaim).
 				Allocation(allocationResult).
 				Obj()
+	otherAllocatedClaimOtherDevice = func() *resourceapi.ResourceClaim {
+		claim := otherAllocatedClaim.DeepCopy()
+		claim.Status.Allocation.Devices.Results[0].Device += "-other"
+		return claim
+	}()
 	extendedResourceClaim = st.MakeResourceClaim().
 				Name("my-pod-extended-resources-0").
 				GenerateName("my-pod-extended-resources-").
@@ -703,6 +771,7 @@ var (
 	}()
 
 	allocationResultWithBindingConditions = &resourceapi.AllocationResult{
+		AllocationTimestamp: new(metav1.Time), // Non-nil, actual value not checked.
 		Devices: resourceapi.DeviceAllocationResult{
 			Results: []resourceapi.DeviceRequestAllocationResult{{
 				Driver:                   driver,
@@ -717,6 +786,7 @@ var (
 	}
 
 	allocationResultWithBindingConditions2 = &resourceapi.AllocationResult{
+		AllocationTimestamp: new(metav1.Time), // Non-nil, actual value not checked.
 		Devices: resourceapi.DeviceAllocationResult{
 			Results: []resourceapi.DeviceRequestAllocationResult{{
 				Driver:                   driver2,
@@ -729,6 +799,10 @@ var (
 		},
 		NodeSelector: st.MakeNodeSelector().In("metadata.name", []string{nodeName}, st.NodeSelectorTypeMatchFields).Obj(),
 	}
+
+	bindClaim = st.FromResourceClaim(allocatedClaim).
+			Allocation(allocationResultWithBindingConditions).
+			Obj()
 
 	boundClaim = st.FromResourceClaim(allocatedClaim).
 			Allocation(allocationResultWithBindingConditions).
@@ -803,6 +877,17 @@ func reserve(claim *resourceapi.ResourceClaim, pod *v1.Pod) *resourceapi.Resourc
 	return st.FromResourceClaim(claim).
 		ReservedForPod(pod.Name, types.UID(pod.UID)).
 		Obj()
+}
+
+// addAllocationTimestamp adds an AllocationTimestamp to a claim.
+// Non-nil is all that matters for the go-cmp comparison.
+// Test cases involving binding conditions must ensure that they
+// have such a non-nil time stamp in their expected claims starting
+// with PreBind because PreBind adds it when the feature is on.
+func addAllocationTimestamp(claim *resourceapi.ResourceClaim) *resourceapi.ResourceClaim {
+	claim = claim.DeepCopy()
+	claim.Status.Allocation.AllocationTimestamp = new(metav1.Time)
+	return claim
 }
 
 func adminAccess(claim *resourceapi.ResourceClaim) *resourceapi.ResourceClaim {
@@ -918,22 +1003,22 @@ func (p perNodeScoreResult) forNode(nodeName string) int64 {
 }
 
 type want struct {
-	preenqueue           result
-	preFilterResult      *fwk.PreFilterResult
-	prefilter            result
-	filter               perNodeResult
-	prescore             result
-	scoreResult          perNodeScoreResult
-	score                perNodeResult
-	normalizeScoreResult fwk.NodeScoreList
-	normalizeScore       result
-	reserve              result
-	unreserve            result
-	prebindPreFlight     *fwk.Status
-	prebind              result
-	postbind             result
-	postFilterResult     *fwk.PostFilterResult
-	postfilter           result
+	preenqueue             result
+	preFilterResult        *fwk.PreFilterResult
+	prefilter              result
+	filter                 perNodeResult
+	prescore               result
+	scoreResult            perNodeScoreResult
+	score                  perNodeResult
+	normalizeScoreResult   fwk.NodeScoreList
+	normalizeScore         result
+	reserve                result
+	unreserve              result
+	preBindPreFlightStatus *fwk.Status
+	prebind                result
+	postbind               result
+	postFilterResult       *fwk.PostFilterResult
+	postfilter             result
 
 	// unreserveAfterBindFailure, if set, triggers a call to Unreserve
 	// after PreBind, as if the actual Bind had failed.
@@ -958,43 +1043,55 @@ type prepare struct {
 	postfilter change
 }
 
+type testPluginCase struct {
+	// patchTestCase gets called right before the test case is tested.
+	// It can be used to update time stamps in those test cases
+	// which are sensitive to the current time.
+	patchTestCase func(tc *testPluginCase)
+
+	args    *config.DynamicResourcesArgs
+	nodes   []*v1.Node // default if unset is workerNode
+	pod     *v1.Pod
+	claims  []*resourceapi.ResourceClaim
+	classes []*resourceapi.DeviceClass
+
+	inFlightClaims []*resourceapi.ResourceClaim
+
+	// objs get stored directly in the fake client, without passing
+	// through reactors, in contrast to the types above.
+	objs []apiruntime.Object
+
+	prepare prepare
+	want    want
+
+	// Invoke Filter with a canceled context.
+	cancelFilter bool
+
+	// disableDRAAdminAccess is set to true to test behavior with the DRAAdminAccess feature gate disabled (emulates v1.35).
+	disableDRAAdminAccess bool
+	// enableDRADeviceBindingConditions is set to true if the DRADeviceBindingConditions feature gate is enabled.
+	enableDRADeviceBindingConditions bool
+	// EnableDRAResourceClaimDeviceStatus is set to true if the DRAResourceClaimDeviceStatus feature gate is enabled.
+	enableDRAResourceClaimDeviceStatus bool
+	// Feature gates. False is chosen so that the uncommon case
+	// doesn't need to be set.
+	disableDRA bool
+
+	enableDRAExtendedResource        bool
+	enableDRAPrioritizedList         bool
+	enableDRADeviceTaints            bool
+	disableDRASchedulerFilterTimeout bool
+	skipOnWindows                    string
+	failPatch                        bool
+	reactors                         []cgotesting.Reactor
+	metrics                          func(ktesting.TContext, compbasemetrics.Gatherer)
+}
+
 func TestPlugin(t *testing.T) {
-	testcases := map[string]struct {
-		args    *config.DynamicResourcesArgs
-		nodes   []*v1.Node // default if unset is workerNode
-		pod     *v1.Pod
-		claims  []*resourceapi.ResourceClaim
-		classes []*resourceapi.DeviceClass
-
-		// objs get stored directly in the fake client, without passing
-		// through reactors, in contrast to the types above.
-		objs []apiruntime.Object
-
-		prepare prepare
-		want    want
-
-		// Invoke Filter with a canceled context.
-		cancelFilter bool
-
-		// enableDRAAdminAccess is set to true if the DRAAdminAccess feature gate is enabled.
-		enableDRAAdminAccess bool
-		// enableDRADeviceBindingConditions is set to true if the DRADeviceBindingConditions feature gate is enabled.
-		enableDRADeviceBindingConditions bool
-		// EnableDRAResourceClaimDeviceStatus is set to true if the DRAResourceClaimDeviceStatus feature gate is enabled.
-		enableDRAResourceClaimDeviceStatus bool
-		// Feature gates. False is chosen so that the uncommon case
-		// doesn't need to be set.
-		disableDRA bool
-
-		enableDRAExtendedResource        bool
-		enableDRAPrioritizedList         bool
-		enableDRADeviceTaints            bool
-		disableDRASchedulerFilterTimeout bool
-		skipOnWindows                    string
-		failPatch                        bool
-		reactors                         []cgotesting.Reactor
-		metrics                          func(*testing.T, compbasemetrics.Gatherer)
-	}{
+	testPlugin(ktesting.Init(t))
+}
+func testPlugin(tCtx ktesting.TContext) {
+	testcases := map[string]testPluginCase{
 		"empty": {
 			pod: st.MakePod().Name("foo").Namespace("default").Obj(),
 			want: want{
@@ -1004,7 +1101,7 @@ func TestPlugin(t *testing.T) {
 				postfilter: result{
 					status: fwk.NewStatus(fwk.Unschedulable),
 				},
-				prebindPreFlight: fwk.NewStatus(fwk.Skip),
+				preBindPreFlightStatus: fwk.NewStatus(fwk.Skip),
 			},
 		},
 		"empty-with-extended-resources-enabled": {
@@ -1017,7 +1114,7 @@ func TestPlugin(t *testing.T) {
 				postfilter: result{
 					status: fwk.NewStatus(fwk.Unschedulable),
 				},
-				prebindPreFlight: fwk.NewStatus(fwk.Skip),
+				preBindPreFlightStatus: fwk.NewStatus(fwk.Skip),
 			},
 		},
 		"claim-reference": {
@@ -1254,7 +1351,7 @@ func TestPlugin(t *testing.T) {
 				unreserveBeforePreBind: &result{},
 			},
 		},
-		"exhausted-resources": {
+		"exhausted-resources-in-informer-cache": {
 			pod:     podWithClaimName,
 			claims:  []*resourceapi.ResourceClaim{pendingClaim, otherAllocatedClaim},
 			classes: []*resourceapi.DeviceClass{deviceClass},
@@ -1267,6 +1364,71 @@ func TestPlugin(t *testing.T) {
 				},
 				postfilter: result{
 					status: fwk.NewStatus(fwk.Unschedulable, `still not schedulable`),
+				},
+			},
+		},
+		"exhausted-resources-in-flight-claim": {
+			pod:            podWithClaimName,
+			claims:         []*resourceapi.ResourceClaim{pendingClaim, otherClaim},
+			inFlightClaims: []*resourceapi.ResourceClaim{otherAllocatedClaim},
+			classes:        []*resourceapi.DeviceClass{deviceClass},
+			objs:           []apiruntime.Object{workerNodeSlice},
+			want: want{
+				preenqueue: result{
+					inFlightClaims: []metav1.Object{otherAllocatedClaim},
+				},
+				prefilter: result{
+					inFlightClaims: []metav1.Object{otherAllocatedClaim},
+				},
+				filter: perNodeResult{
+					workerNode.Name: {
+						inFlightClaims: []metav1.Object{otherAllocatedClaim},
+						status:         fwk.NewStatus(fwk.UnschedulableAndUnresolvable, `cannot allocate all claims`),
+					},
+				},
+				postfilter: result{
+					inFlightClaims: []metav1.Object{otherAllocatedClaim},
+					status:         fwk.NewStatus(fwk.Unschedulable, `still not schedulable`),
+				},
+			},
+		},
+		"other-resources-in-flight-claim": {
+			pod:            podWithClaimName,
+			claims:         []*resourceapi.ResourceClaim{pendingClaim, otherClaim},
+			inFlightClaims: []*resourceapi.ResourceClaim{otherAllocatedClaimOtherDevice},
+			classes:        []*resourceapi.DeviceClass{deviceClass},
+			objs:           []apiruntime.Object{workerNodeSlice},
+			want: want{
+				preenqueue: result{
+					inFlightClaims: []metav1.Object{otherAllocatedClaimOtherDevice},
+				},
+				prefilter: result{
+					inFlightClaims: []metav1.Object{otherAllocatedClaimOtherDevice},
+				},
+				filter: perNodeResult{
+					workerNode.Name: {
+						inFlightClaims: []metav1.Object{otherAllocatedClaimOtherDevice},
+					},
+				},
+				reserve: result{
+					inFlightClaims: []metav1.Object{allocatedClaim, otherAllocatedClaimOtherDevice},
+				},
+				prebind: result{
+					inFlightClaims: []metav1.Object{otherAllocatedClaimOtherDevice},
+					assumedClaim:   reserve(allocatedClaim, podWithClaimName),
+					changes: change{
+						claim: func(claim *resourceapi.ResourceClaim) *resourceapi.ResourceClaim {
+							if claim.Name == claimName {
+								claim = claim.DeepCopy()
+								claim.Status = inUseClaim.Status
+							}
+							return claim
+						},
+					},
+				},
+				postbind: result{
+					inFlightClaims: []metav1.Object{allocatedClaim, otherAllocatedClaimOtherDevice},
+					assumedClaim:   reserve(allocatedClaim, podWithClaimName),
 				},
 			},
 		},
@@ -1350,7 +1512,6 @@ func TestPlugin(t *testing.T) {
 					assumedClaim: reserve(adminAccess(allocatedClaim), podWithClaimName),
 				},
 			},
-			enableDRAAdminAccess: true,
 		},
 		"request-admin-access-without-DRAAdminAccess-featuregate": {
 			// When the DRAAdminAccess feature gate is disabled,
@@ -1367,7 +1528,7 @@ func TestPlugin(t *testing.T) {
 					},
 				},
 			},
-			enableDRAAdminAccess: false,
+			disableDRAAdminAccess: true,
 		},
 
 		"structured-ignore-allocated-admin-access": {
@@ -1560,7 +1721,7 @@ func TestPlugin(t *testing.T) {
 				postfilter: result{
 					status: fwk.NewStatus(fwk.Unschedulable, `plugin disabled`),
 				},
-				prebindPreFlight: fwk.NewStatus(fwk.Skip),
+				preBindPreFlightStatus: fwk.NewStatus(fwk.Skip),
 			},
 			disableDRA: true,
 		},
@@ -1636,9 +1797,9 @@ func TestPlugin(t *testing.T) {
 			pod:                                podWithExtendedResourceName,
 			classes:                            []*resourceapi.DeviceClass{deviceClassWithExtendResourceName},
 			want:                               want{},
-			metrics: func(t *testing.T, g compbasemetrics.Gatherer) {
+			metrics: func(tCtx ktesting.TContext, g compbasemetrics.Gatherer) {
 				_, err := testutil.GetCounterValuesFromGatherer(g, "scheduler_resourceclaim_creates_total", map[string]string{}, "status")
-				require.ErrorContains(t, err, "not found")
+				require.ErrorContains(tCtx, err, "not found")
 			},
 		},
 		"extended-resource-one-device-plugin-one-dra": {
@@ -1654,11 +1815,11 @@ func TestPlugin(t *testing.T) {
 					inFlightClaims: []metav1.Object{extendedResourceClaimNoName2},
 				},
 				prebind: result{
-					assumedClaim: reserve(extendedResourceClaim2, podWithExtendedResourceName2),
-					added:        []metav1.Object{reserve(extendedResourceClaim2, podWithExtendedResourceName2)},
+					assumedClaim: addAllocationTimestamp(reserve(extendedResourceClaim2, podWithExtendedResourceName2)),
+					added:        []metav1.Object{addAllocationTimestamp(reserve(extendedResourceClaim2, podWithExtendedResourceName2))},
 				},
 				postbind: result{
-					assumedClaim: reserve(extendedResourceClaim2, podWithExtendedResourceName2),
+					assumedClaim: addAllocationTimestamp(reserve(extendedResourceClaim2, podWithExtendedResourceName2)),
 				},
 			},
 		},
@@ -1691,7 +1852,7 @@ func TestPlugin(t *testing.T) {
 				prefilter: result{
 					status: fwk.NewStatus(fwk.Skip),
 				},
-				prebindPreFlight: fwk.NewStatus(fwk.Skip),
+				preBindPreFlightStatus: fwk.NewStatus(fwk.Skip),
 			},
 		},
 		"extended-resource-name-no-resource": {
@@ -1708,9 +1869,9 @@ func TestPlugin(t *testing.T) {
 					status: fwk.NewStatus(fwk.Unschedulable, `still not schedulable`),
 				},
 			},
-			metrics: func(t *testing.T, g compbasemetrics.Gatherer) {
+			metrics: func(tCtx ktesting.TContext, g compbasemetrics.Gatherer) {
 				_, err := testutil.GetCounterValuesFromGatherer(g, "scheduler_resourceclaim_creates_total", map[string]string{}, "status")
-				require.ErrorContains(t, err, "not found")
+				require.ErrorContains(tCtx, err, "not found")
 			},
 		},
 		"extended-resource-name-with-resources": {
@@ -1730,10 +1891,10 @@ func TestPlugin(t *testing.T) {
 					assumedClaim: reserve(extendedResourceClaim, podWithExtendedResourceName),
 				},
 			},
-			metrics: func(t *testing.T, g compbasemetrics.Gatherer) {
+			metrics: func(tCtx ktesting.TContext, g compbasemetrics.Gatherer) {
 				metric, err := testutil.GetCounterValuesFromGatherer(g, "scheduler_resourceclaim_creates_total", map[string]string{}, "status")
-				require.NoError(t, err)
-				require.Equal(t, 1, int(metric["success"]))
+				require.NoError(tCtx, err)
+				require.Equal(tCtx, 1, int(metric["success"]))
 			},
 		},
 		"implicit-extended-resource-name-with-resources": {
@@ -1753,10 +1914,10 @@ func TestPlugin(t *testing.T) {
 					assumedClaim: reserve(implicitExtendedResourceClaim, podWithImplicitExtendedResourceName),
 				},
 			},
-			metrics: func(t *testing.T, g compbasemetrics.Gatherer) {
+			metrics: func(tCtx ktesting.TContext, g compbasemetrics.Gatherer) {
 				metric, err := testutil.GetCounterValuesFromGatherer(g, "scheduler_resourceclaim_creates_total", map[string]string{}, "status")
-				require.NoError(t, err)
-				require.Equal(t, 1, int(metric["success"]))
+				require.NoError(tCtx, err)
+				require.Equal(tCtx, 1, int(metric["success"]))
 			},
 		},
 		"implicit-extended-resource-name-two-containers-with-resources": {
@@ -1776,10 +1937,10 @@ func TestPlugin(t *testing.T) {
 					assumedClaim: reserve(implicitExtendedResourceClaimTwoContainers, podWithImplicitExtendedResourceNameTwoContainers),
 				},
 			},
-			metrics: func(t *testing.T, g compbasemetrics.Gatherer) {
+			metrics: func(tCtx ktesting.TContext, g compbasemetrics.Gatherer) {
 				metric, err := testutil.GetCounterValuesFromGatherer(g, "scheduler_resourceclaim_creates_total", map[string]string{}, "status")
-				require.NoError(t, err)
-				require.Equal(t, 1, int(metric["success"]))
+				require.NoError(tCtx, err)
+				require.Equal(tCtx, 1, int(metric["success"]))
 			},
 		},
 		"extended-resource-name-with-resources-fail-patch": {
@@ -1801,10 +1962,10 @@ func TestPlugin(t *testing.T) {
 					assumedClaim: reserve(extendedResourceClaim, podWithExtendedResourceName),
 				},
 			},
-			metrics: func(t *testing.T, g compbasemetrics.Gatherer) {
+			metrics: func(tCtx ktesting.TContext, g compbasemetrics.Gatherer) {
 				metric, err := testutil.GetCounterValuesFromGatherer(g, "scheduler_resourceclaim_creates_total", map[string]string{}, "status")
-				require.NoError(t, err)
-				require.Equal(t, 1, int(metric["success"]))
+				require.NoError(tCtx, err)
+				require.Equal(tCtx, 1, int(metric["success"]))
 			},
 		},
 		"extended-resource-name-with-resources-has-claim": {
@@ -1824,9 +1985,9 @@ func TestPlugin(t *testing.T) {
 					removed: []metav1.Object{extendedResourceClaim},
 				},
 			},
-			metrics: func(t *testing.T, g compbasemetrics.Gatherer) {
+			metrics: func(tCtx ktesting.TContext, g compbasemetrics.Gatherer) {
 				_, err := testutil.GetCounterValuesFromGatherer(g, "scheduler_resourceclaim_creates_total", map[string]string{}, "status")
-				require.ErrorContains(t, err, "not found")
+				require.ErrorContains(tCtx, err, "not found")
 			},
 		},
 		"extended-resource-name-with-resources-delete-claim": {
@@ -1846,9 +2007,9 @@ func TestPlugin(t *testing.T) {
 					removed: []metav1.Object{extendedResourceClaimNode2},
 				},
 			},
-			metrics: func(t *testing.T, g compbasemetrics.Gatherer) {
+			metrics: func(tCtx ktesting.TContext, g compbasemetrics.Gatherer) {
 				_, err := testutil.GetCounterValuesFromGatherer(g, "scheduler_resourceclaim_creates_total", map[string]string{}, "status")
-				require.ErrorContains(t, err, "not found")
+				require.ErrorContains(tCtx, err, "not found")
 			},
 		},
 		"extended-resource-name-bind-failure": {
@@ -1868,10 +2029,10 @@ func TestPlugin(t *testing.T) {
 					removed: []metav1.Object{reserve(extendedResourceClaim, podWithExtendedResourceName)},
 				},
 			},
-			metrics: func(t *testing.T, g compbasemetrics.Gatherer) {
+			metrics: func(tCtx ktesting.TContext, g compbasemetrics.Gatherer) {
 				metric, err := testutil.GetCounterValuesFromGatherer(g, "scheduler_resourceclaim_creates_total", map[string]string{}, "status")
-				require.NoError(t, err)
-				require.Equal(t, 1, int(metric["success"]))
+				require.NoError(tCtx, err)
+				require.Equal(tCtx, 1, int(metric["success"]))
 			},
 		},
 		"extended-resource-name-skip-bind": {
@@ -1885,10 +2046,10 @@ func TestPlugin(t *testing.T) {
 				},
 				unreserveBeforePreBind: &result{},
 			},
-			metrics: func(t *testing.T, g compbasemetrics.Gatherer) {
+			metrics: func(tCtx ktesting.TContext, g compbasemetrics.Gatherer) {
 				metric, err := testutil.GetCounterValuesFromGatherer(g, "scheduler_resourceclaim_creates_total", map[string]string{}, "status")
-				require.NoError(t, err)
-				require.Equal(t, 1, int(metric["success"]))
+				require.NoError(tCtx, err)
+				require.Equal(tCtx, 1, int(metric["success"]))
 			},
 		},
 		"extended-resource-name-claim-creation-failure": {
@@ -1916,10 +2077,10 @@ func TestPlugin(t *testing.T) {
 					},
 				},
 			},
-			metrics: func(t *testing.T, g compbasemetrics.Gatherer) {
+			metrics: func(tCtx ktesting.TContext, g compbasemetrics.Gatherer) {
 				metric, err := testutil.GetCounterValuesFromGatherer(g, "scheduler_resourceclaim_creates_total", map[string]string{}, "status")
-				require.NoError(t, err)
-				require.Equal(t, 1, int(metric["failure"]))
+				require.NoError(tCtx, err)
+				require.Equal(tCtx, 1, int(metric["failure"]))
 			},
 		},
 		"canceled": {
@@ -2028,6 +2189,133 @@ func TestPlugin(t *testing.T) {
 				},
 			},
 		},
+		"dont-add-allocation-timestamp": {
+			pod:     podWithClaimName,
+			claims:  []*resourceapi.ResourceClaim{pendingClaim},
+			classes: []*resourceapi.DeviceClass{deviceClass},
+			objs:    []apiruntime.Object{workerNodeSlice},
+			want: want{
+				reserve: result{
+					inFlightClaims: []metav1.Object{allocatedClaim},
+				},
+				prebind: result{
+					assumedClaim: reserve(allocatedClaim, podWithClaimName),
+					changes: change{
+						claim: func(in *resourceapi.ResourceClaim) *resourceapi.ResourceClaim {
+							return reserve(allocatedClaim, podWithClaimName)
+						},
+					},
+				},
+			},
+		},
+		"add-allocation-timestamp": {
+			enableDRADeviceBindingConditions:   true,
+			enableDRAResourceClaimDeviceStatus: true,
+			pod:                                podWithClaimName,
+			claims:                             []*resourceapi.ResourceClaim{pendingClaim},
+			classes:                            []*resourceapi.DeviceClass{deviceClass},
+			objs:                               []apiruntime.Object{workerNodeSlice},
+			want: want{
+				reserve: result{
+					inFlightClaims: []metav1.Object{allocatedClaim},
+				},
+				prebind: result{
+					assumedClaim: addAllocationTimestamp(reserve(allocatedClaim, podWithClaimName)),
+					changes: change{
+						claim: func(in *resourceapi.ResourceClaim) *resourceapi.ResourceClaim {
+							return addAllocationTimestamp(reserve(allocatedClaim, podWithClaimName))
+						},
+					},
+				},
+			},
+		},
+		"add-allocation-timestamp-failure": {
+			enableDRADeviceBindingConditions:   true,
+			enableDRAResourceClaimDeviceStatus: true,
+			pod:                                podWithClaimName,
+			claims:                             []*resourceapi.ResourceClaim{allocatedClaim},
+			prepare: prepare{
+				prebind: change{
+					claim: func(in *resourceapi.ResourceClaim) *resourceapi.ResourceClaim {
+						// Simulate deallocation before PreBind runs.
+						return st.FromResourceClaim(in).
+							Allocation(nil).
+							Obj()
+					},
+				},
+			},
+			want: want{
+				prebind: result{
+					status: fwk.AsStatus(fmt.Errorf("claim %s got deallocated elsewhere in the meantime", klog.KObj(allocatedClaim))),
+				},
+			},
+		},
+		"bind-claim-with-binding-conditions": {
+			enableDRADeviceBindingConditions:   true,
+			enableDRAResourceClaimDeviceStatus: true,
+			pod:                                podWithClaimName,
+			claims:                             []*resourceapi.ResourceClaim{pendingClaim},
+			classes:                            []*resourceapi.DeviceClass{deviceClass},
+			objs:                               []apiruntime.Object{fabricSlice},
+			args: &config.DynamicResourcesArgs{
+				// Time out quickly in PreBind. There's no controller which sets the
+				// binding conditions.
+				BindingTimeout: &metav1.Duration{Duration: time.Second},
+			},
+			want: want{
+				reserve: result{
+					inFlightClaims: []metav1.Object{func() *resourceapi.ResourceClaim {
+						claim := bindClaim.DeepCopy()
+						// Will get set in PreBind.
+						claim.Status.Allocation.AllocationTimestamp = nil
+						return claim
+					}()},
+				},
+				prebind: result{
+					assumedClaim: reserve(bindClaim, podWithClaimName),
+					changes: change{
+						claim: func(in *resourceapi.ResourceClaim) *resourceapi.ResourceClaim {
+							return reserve(bindClaim, podWithClaimName)
+						},
+					},
+					// From PreBind itself, when checking isPodReadyForBinding times out.
+					status: fwk.AsStatus(errors.New("device binding timeout")),
+				},
+			},
+		},
+		"bind-failure-concurrent-deallocation": {
+			enableDRADeviceBindingConditions:   true,
+			enableDRAResourceClaimDeviceStatus: true,
+			pod:                                podWithClaimName,
+			claims:                             []*resourceapi.ResourceClaim{pendingClaim},
+			classes:                            []*resourceapi.DeviceClass{deviceClass},
+			objs:                               []apiruntime.Object{fabricSlice},
+			args: &config.DynamicResourcesArgs{
+				// Time out quickly in PreBind. There's no controller which sets the
+				// binding conditions.
+				BindingTimeout: &metav1.Duration{Duration: time.Second},
+			},
+			want: want{
+				reserve: result{
+					inFlightClaims: []metav1.Object{func() *resourceapi.ResourceClaim {
+						claim := bindClaim.DeepCopy()
+						// Will get set in PreBind.
+						claim.Status.Allocation.AllocationTimestamp = nil
+						return claim
+					}()},
+				},
+				prebind: result{
+					assumedClaim: reserve(bindClaim, podWithClaimName),
+					changes: change{
+						claim: func(in *resourceapi.ResourceClaim) *resourceapi.ResourceClaim {
+							return reserve(bindClaim, podWithClaimName)
+						},
+					},
+					// From PreBind itself, when checking isPodReadyForBinding times out.
+					status: fwk.AsStatus(errors.New("device binding timeout")),
+				},
+			},
+		},
 		"bound-claim-with-succeeded-binding-conditions": {
 			enableDRADeviceBindingConditions:   true,
 			enableDRAResourceClaimDeviceStatus: true,
@@ -2045,6 +2333,35 @@ func TestPlugin(t *testing.T) {
 					},
 					status: nil,
 				},
+			},
+			metrics: func(tCtx ktesting.TContext, g compbasemetrics.Gatherer) {
+				// Counter: allocations_total should have exactly one event
+				allocs, err := testutil.GetCounterValuesFromGatherer(
+					g,
+					"scheduler_dra_bindingconditions_allocations_total",
+					map[string]string{
+						"status": "success",
+					},
+					"driver", // group by driver label
+				)
+				require.NoError(tCtx, err)
+
+				var totalAllocs float64
+				for _, v := range allocs {
+					totalAllocs += v
+				}
+				require.InEpsilon(tCtx, float64(1), totalAllocs, 0.1, "expected exactly one successful allocation with BindingConditions")
+
+				// Histogram: one success sample with requires_bindingconditions=true
+				hist, err := testutil.GetHistogramVecFromGatherer(
+					g,
+					"scheduler_dra_bindingconditions_wait_duration_seconds",
+					map[string]string{
+						"status": "success",
+					},
+				)
+				require.NoError(tCtx, err)
+				require.Equal(tCtx, uint64(1), hist.GetAggregatedSampleCount(), "expected one success sample in wait duration histogram")
 			},
 		},
 		"bound-claim-with-failed-binding": {
@@ -2110,17 +2427,22 @@ func TestPlugin(t *testing.T) {
 			},
 		},
 		"prebind-fail-with-binding-timeout": {
-			enableDRADeviceBindingConditions:   true,
-			enableDRAResourceClaimDeviceStatus: true,
-			args: &config.DynamicResourcesArgs{
-				BindingTimeout: &metav1.Duration{Duration: 600 * time.Second},
-			},
-			pod: podWithClaimName,
-			claims: func() []*resourceapi.ResourceClaim {
+			patchTestCase: func(tc *testPluginCase) {
+				// The time stamps must be injected into the test case right
+				// before it starts to get tested.
+				now := time.Now()
+
+				// Set the allocation time so that the claim is not timed out
+				// yet when the test starts, but then times out relatively quickly (the 10 seconds)
+				// when the test executes PreBind.
+				bindingTimeout := tc.args.BindingTimeout.Duration
+				timeoutAfter := 10 * time.Second
+				allocatedAt := now.Add(-bindingTimeout).Add(timeoutAfter)
+
 				claim := allocatedClaim.DeepCopy()
 				claim.Status.Allocation = allocationResultWithBindingConditions.DeepCopy()
 				// This claim has binding conditions but is not timed out.
-				claim.Status.Allocation.AllocationTimestamp = ptr.To(metav1.NewTime(time.Now().Add(-9*time.Minute - 50*time.Second)))
+				claim.Status.Allocation.AllocationTimestamp = ptr.To(metav1.NewTime(allocatedAt))
 				claim.Status.Devices = []resourceapi.AllocatedDeviceStatus{
 					{
 						Driver: driver,
@@ -2128,24 +2450,29 @@ func TestPlugin(t *testing.T) {
 						Device: "instance-1",
 					},
 				}
-				return []*resourceapi.ResourceClaim{claim}
-			}(),
+				tc.claims = []*resourceapi.ResourceClaim{claim}
+
+				claim = claim.DeepCopy()
+				claim.Status.Devices = []resourceapi.AllocatedDeviceStatus{
+					{
+						Driver: driver,
+						Pool:   nodeName,
+						Device: "instance-1",
+					},
+				}
+				tc.want.prebind.assumedClaim = reserve(claim, podWithClaimName)
+			},
+
+			enableDRADeviceBindingConditions:   true,
+			enableDRAResourceClaimDeviceStatus: true,
+			args: &config.DynamicResourcesArgs{
+				BindingTimeout: &metav1.Duration{Duration: 600 * time.Second},
+			},
+			pod:    podWithClaimName,
+			claims: nil, // Set in patchTestCase.
 			want: want{
 				prebind: result{
-					assumedClaim: reserve(func() *resourceapi.ResourceClaim {
-						claim := allocatedClaim.DeepCopy()
-						claim.Status.Allocation = allocationResultWithBindingConditions.DeepCopy()
-						// This claim has binding conditions but is not timed out.
-						claim.Status.Allocation.AllocationTimestamp = ptr.To(metav1.NewTime(time.Now().Add(-9*time.Minute - 50*time.Second)))
-						claim.Status.Devices = []resourceapi.AllocatedDeviceStatus{
-							{
-								Driver: driver,
-								Pool:   nodeName,
-								Device: "instance-1",
-							},
-						}
-						return claim
-					}(), podWithClaimName),
+					assumedClaim: nil, // Set in patchTestCase.
 					changes: change{
 						claim: func(in *resourceapi.ResourceClaim) *resourceapi.ResourceClaim {
 							return st.FromResourceClaim(in).
@@ -2153,8 +2480,38 @@ func TestPlugin(t *testing.T) {
 								Obj()
 						},
 					},
-					status: fwk.AsStatus(errors.New("claim " + claim.Name + " binding timeout")),
+					// From isPodReadyForBinding.
+					status: fwk.AsStatus(fmt.Errorf("%w: claim=%s", ErrDeviceBindingTimeout, claim.Name)),
 				},
+			},
+			metrics: func(tCtx ktesting.TContext, g compbasemetrics.Gatherer) {
+				// Counter: timeouts_total should have exactly one event
+				timeouts, err := testutil.GetCounterValuesFromGatherer(
+					g,
+					"scheduler_dra_bindingconditions_allocations_total",
+					map[string]string{
+						"status": "timeout",
+					},
+					"driver",
+				)
+				require.NoError(tCtx, err)
+
+				var totalTimeouts float64
+				for _, v := range timeouts {
+					totalTimeouts += v
+				}
+				require.InEpsilon(tCtx, float64(1), totalTimeouts, 0.1, "expected exactly one timeout with BindingConditions")
+
+				// Histogram: one timeout sample with requires_bindingconditions=true
+				hist, err := testutil.GetHistogramVecFromGatherer(
+					g,
+					"scheduler_dra_bindingconditions_wait_duration_seconds",
+					map[string]string{
+						"status": "timeout",
+					},
+				)
+				require.NoError(tCtx, err)
+				require.Equal(tCtx, uint64(1), hist.GetAggregatedSampleCount(), "expected one timeout sample in wait duration histogram")
 			},
 		},
 		"bound-claim-with-mixed-binding-conditions": {
@@ -2208,12 +2565,13 @@ func TestPlugin(t *testing.T) {
 			claims: []*resourceapi.ResourceClaim{allocatedClaim, otherClaim},
 			want: want{
 				prebind: result{
-					assumedClaim: reserve(allocatedClaim, podWithClaimTemplateInStatus),
+					assumedClaim: addAllocationTimestamp(reserve(allocatedClaim, podWithClaimTemplateInStatus)),
 					changes: change{
 						claim: func(claim *resourceapi.ResourceClaim) *resourceapi.ResourceClaim {
 							if claim.Name == claimName {
 								claim = claim.DeepCopy()
 								claim.Status.ReservedFor = inUseClaim.Status.ReservedFor
+								claim = addAllocationTimestamp(claim)
 							}
 							return claim
 						},
@@ -2441,16 +2799,19 @@ func TestPlugin(t *testing.T) {
 
 	for name, tc := range testcases {
 		if len(tc.skipOnWindows) > 0 && goruntime.GOOS == "windows" {
-			t.Skipf("Skipping '%s' test case on Windows, reason: %s", name, tc.skipOnWindows)
+			tCtx.Skipf("Skipping '%s' test case on Windows, reason: %s", name, tc.skipOnWindows)
 		}
-		tc := tc
-		t.Run(name, func(t *testing.T) {
+		tCtx.Run(name, func(tCtx ktesting.TContext) {
+			if tc.patchTestCase != nil {
+				tc.patchTestCase(&tc)
+			}
+
 			nodes := tc.nodes
 			if nodes == nil {
 				nodes = []*v1.Node{workerNode}
 			}
 			feats := feature.Features{
-				EnableDRAAdminAccess:               tc.enableDRAAdminAccess,
+				EnableDRAAdminAccess:               !tc.disableDRAAdminAccess,
 				EnableDRADeviceBindingConditions:   tc.enableDRADeviceBindingConditions,
 				EnableDRAResourceClaimDeviceStatus: tc.enableDRAResourceClaimDeviceStatus,
 				EnableDRADeviceTaints:              tc.enableDRADeviceTaints,
@@ -2460,47 +2821,56 @@ func TestPlugin(t *testing.T) {
 				EnableDRAExtendedResource:          tc.enableDRAExtendedResource,
 			}
 
-			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.DRAExtendedResource, tc.enableDRAExtendedResource)
-			testCtx := setup(t, tc.args, nodes, tc.claims, tc.classes, tc.objs, feats, tc.failPatch, tc.reactors)
-			initialObjects := testCtx.listAll(t)
+			if tc.disableDRAAdminAccess {
+				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(tCtx, utilfeature.DefaultFeatureGate, version.MustParse("1.35"))
+				featuregatetesting.SetFeatureGateDuringTest(tCtx, utilfeature.DefaultFeatureGate, features.DRAAdminAccess, false)
+			}
+			featuregatetesting.SetFeatureGateDuringTest(tCtx, utilfeature.DefaultFeatureGate, features.DRAExtendedResource, tc.enableDRAExtendedResource)
+			testCtx := setup(tCtx, tc.args, nodes, tc.claims, tc.classes, tc.objs, feats, tc.failPatch, tc.reactors)
+			for _, claim := range tc.inFlightClaims {
+				tCtx.ExpectNoError(testCtx.draManager.ResourceClaims().SignalClaimPendingAllocation(claim.UID, claim))
+			}
+
+			initialObjects := testCtx.listAll(tCtx)
 			var registry compbasemetrics.KubeRegistry
 			if tc.metrics != nil {
 				registry = setupMetrics(feats)
 			}
 
-			status := testCtx.p.PreEnqueue(testCtx.ctx, tc.pod)
-			t.Run("PreEnqueue", func(t *testing.T) {
-				testCtx.verify(t, tc.want.preenqueue, initialObjects, nil, status)
+			status := testCtx.p.PreEnqueue(tCtx, tc.pod)
+			tCtx.Run("PreEnqueue", func(tCtx ktesting.TContext) {
+				testCtx.verify(tCtx, tc.want.preenqueue, initialObjects, nil, status)
 			})
 			if !status.IsSuccess() {
 				return
 			}
 
 			nodeInfo := framework.NewNodeInfo()
-			result, status := testCtx.p.PreFilter(testCtx.ctx, testCtx.state, tc.pod, []fwk.NodeInfo{nodeInfo})
-			t.Run("prefilter", func(t *testing.T) {
-				assert.Equal(t, tc.want.preFilterResult, result)
-				testCtx.verify(t, tc.want.prefilter, initialObjects, result, status)
+			result, status := testCtx.p.PreFilter(tCtx, testCtx.state, tc.pod, []fwk.NodeInfo{nodeInfo})
+			tCtx.Run("prefilter", func(tCtx ktesting.TContext) {
+				assert.Equal(tCtx, tc.want.preFilterResult, result)
+				testCtx.verify(tCtx, tc.want.prefilter, initialObjects, result, status)
 			})
 			unschedulable := status.IsRejected()
 
 			var potentialNodes []fwk.NodeInfo
 
-			initialObjects = testCtx.listAll(t)
-			testCtx.updateAPIServer(t, initialObjects, tc.prepare.filter)
+			initialObjects = testCtx.listAll(tCtx)
+			testCtx.updateAPIServer(tCtx, initialObjects, tc.prepare.filter)
 			if !unschedulable {
 				for _, nodeInfo := range testCtx.nodeInfos {
-					initialObjects = testCtx.listAll(t)
-					ctx := testCtx.ctx
-					if tc.cancelFilter {
-						c, cancel := context.WithCancelCause(ctx)
-						ctx = c
-						cancel(errors.New("test canceling Filter"))
-					}
-					status := testCtx.p.Filter(ctx, testCtx.state, tc.pod, nodeInfo)
-					nodeName := nodeInfo.Node().Name
-					t.Run(fmt.Sprintf("filter/%s", nodeInfo.Node().Name), func(t *testing.T) {
-						testCtx.verify(t, tc.want.filter.forNode(nodeName), initialObjects, nil, status)
+					var status *fwk.Status
+					tCtx.Run(fmt.Sprintf("filter/%s", nodeInfo.Node().Name), func(tCtx ktesting.TContext) {
+						initialObjects = testCtx.listAll(tCtx)
+						ctx := context.Context(tCtx)
+						if tc.cancelFilter {
+							c, cancel := context.WithCancelCause(ctx)
+							ctx = c
+							cancel(errors.New("test canceling Filter"))
+						}
+						status = testCtx.p.Filter(ctx, testCtx.state, tc.pod, nodeInfo)
+						nodeName := nodeInfo.Node().Name
+						testCtx.verify(tCtx, tc.want.filter.forNode(nodeName), initialObjects, nil, status)
 					})
 					if status.Code() == fwk.Success {
 						potentialNodes = append(potentialNodes, nodeInfo)
@@ -2517,25 +2887,25 @@ func TestPlugin(t *testing.T) {
 
 			var scores fwk.NodeScoreList
 			if !unschedulable && len(potentialNodes) > 1 {
-				initialObjects = testCtx.listAll(t)
-				initialObjects = testCtx.updateAPIServer(t, initialObjects, tc.prepare.prescore)
+				initialObjects = testCtx.listAll(tCtx)
+				initialObjects = testCtx.updateAPIServer(tCtx, initialObjects, tc.prepare.prescore)
 
 				for _, potentialNode := range potentialNodes {
-					initialObjects = testCtx.listAll(t)
-					score, status := testCtx.p.Score(testCtx.ctx, testCtx.state, tc.pod, potentialNode)
+					initialObjects = testCtx.listAll(tCtx)
+					score, status := testCtx.p.Score(tCtx, testCtx.state, tc.pod, potentialNode)
 					nodeName := potentialNode.Node().Name
-					t.Run(fmt.Sprintf("score/%s", nodeName), func(t *testing.T) {
-						assert.Equal(t, tc.want.scoreResult.forNode(nodeName), score)
-						testCtx.verify(t, tc.want.score.forNode(nodeName), initialObjects, nil, status)
+					tCtx.Run(fmt.Sprintf("score/%s", nodeName), func(tCtx ktesting.TContext) {
+						assert.Equal(tCtx, tc.want.scoreResult.forNode(nodeName), score)
+						testCtx.verify(tCtx, tc.want.score.forNode(nodeName), initialObjects, nil, status)
 					})
 					scores = append(scores, fwk.NodeScore{Name: nodeName, Score: score})
 				}
 
-				initialObjects = testCtx.listAll(t)
-				status := testCtx.p.NormalizeScore(testCtx.ctx, testCtx.state, tc.pod, scores)
-				t.Run("normalizeScore", func(t *testing.T) {
-					assert.Equal(t, tc.want.normalizeScoreResult, scores)
-					testCtx.verify(t, tc.want.normalizeScore, initialObjects, nil, status)
+				initialObjects = testCtx.listAll(tCtx)
+				status := testCtx.p.NormalizeScore(tCtx, testCtx.state, tc.pod, scores)
+				tCtx.Run("normalizeScore", func(tCtx ktesting.TContext) {
+					assert.Equal(tCtx, tc.want.normalizeScoreResult, scores)
+					testCtx.verify(tCtx, tc.want.normalizeScore, initialObjects, nil, status)
 				})
 			}
 
@@ -2553,11 +2923,11 @@ func TestPlugin(t *testing.T) {
 					selectedNodeName = potentialNodes[0].Node().Name
 				}
 
-				initialObjects = testCtx.listAll(t)
-				initialObjects = testCtx.updateAPIServer(t, initialObjects, tc.prepare.reserve)
-				status := testCtx.p.Reserve(testCtx.ctx, testCtx.state, tc.pod, selectedNodeName)
-				t.Run("reserve", func(t *testing.T) {
-					testCtx.verify(t, tc.want.reserve, initialObjects, nil, status)
+				initialObjects = testCtx.listAll(tCtx)
+				initialObjects = testCtx.updateAPIServer(tCtx, initialObjects, tc.prepare.reserve)
+				status := testCtx.p.Reserve(tCtx, testCtx.state, tc.pod, selectedNodeName)
+				tCtx.Run("reserve", func(tCtx ktesting.TContext) {
+					testCtx.verify(tCtx, tc.want.reserve, initialObjects, nil, status)
 				})
 				if status.Code() != fwk.Success {
 					unschedulable = true
@@ -2566,54 +2936,57 @@ func TestPlugin(t *testing.T) {
 
 			if selectedNodeName != "" {
 				if unschedulable {
-					initialObjects = testCtx.listAll(t)
-					initialObjects = testCtx.updateAPIServer(t, initialObjects, tc.prepare.unreserve)
-					testCtx.p.Unreserve(testCtx.ctx, testCtx.state, tc.pod, selectedNodeName)
-					t.Run("unreserve", func(t *testing.T) {
-						testCtx.verify(t, tc.want.unreserve, initialObjects, nil, status)
+					initialObjects = testCtx.listAll(tCtx)
+					initialObjects = testCtx.updateAPIServer(tCtx, initialObjects, tc.prepare.unreserve)
+					testCtx.p.Unreserve(tCtx, testCtx.state, tc.pod, selectedNodeName)
+					tCtx.Run("unreserve", func(tCtx ktesting.TContext) {
+						testCtx.verify(tCtx, tc.want.unreserve, initialObjects, nil, status)
 					})
 				} else {
 					if tc.want.unreserveBeforePreBind != nil {
-						initialObjects = testCtx.listAll(t)
-						testCtx.p.Unreserve(testCtx.ctx, testCtx.state, tc.pod, selectedNodeName)
-						t.Run("unreserveBeforePreBind", func(t *testing.T) {
-							testCtx.verify(t, *tc.want.unreserveBeforePreBind, initialObjects, nil, status)
+						initialObjects = testCtx.listAll(tCtx)
+						testCtx.p.Unreserve(tCtx, testCtx.state, tc.pod, selectedNodeName)
+						tCtx.Run("unreserveBeforePreBind", func(tCtx ktesting.TContext) {
+							testCtx.verify(tCtx, *tc.want.unreserveBeforePreBind, initialObjects, nil, status)
 						})
 						return
 					}
 
-					initialObjects = testCtx.listAll(t)
-					initialObjects = testCtx.updateAPIServer(t, initialObjects, tc.prepare.prebind)
-					preBindPreFlightStatus := testCtx.p.PreBindPreFlight(testCtx.ctx, testCtx.state, tc.pod, selectedNodeName)
-					t.Run("prebindPreFlight", func(t *testing.T) {
-						assert.Equal(t, tc.want.prebindPreFlight, preBindPreFlightStatus)
+					initialObjects = testCtx.listAll(tCtx)
+					initialObjects = testCtx.updateAPIServer(tCtx, initialObjects, tc.prepare.prebind)
+					preBindPreFlightResult, preBindPreFlightStatus := testCtx.p.PreBindPreFlight(tCtx, testCtx.state, tc.pod, selectedNodeName)
+					tCtx.Run("preBindPreFlightStatus", func(tContext ktesting.TContext) {
+						assert.Equal(tCtx, tc.want.preBindPreFlightStatus, preBindPreFlightStatus)
 					})
-					preBindStatus := testCtx.p.PreBind(testCtx.ctx, testCtx.state, tc.pod, selectedNodeName)
-					t.Run("prebind", func(t *testing.T) {
-						testCtx.verify(t, tc.want.prebind, initialObjects, nil, preBindStatus)
+					tCtx.Run("preBindPreFlightResult", func(tContext ktesting.TContext) {
+						assert.Equal(tCtx, &fwk.PreBindPreFlightResult{AllowParallel: true}, preBindPreFlightResult)
+					})
+					preBindStatus := testCtx.p.PreBind(tCtx, testCtx.state, tc.pod, selectedNodeName)
+					tCtx.Run("prebind", func(tCtx ktesting.TContext) {
+						testCtx.verify(tCtx, tc.want.prebind, initialObjects, nil, preBindStatus)
 					})
 					if tc.want.unreserveAfterBindFailure != nil {
-						initialObjects = testCtx.listAll(t)
-						testCtx.p.Unreserve(testCtx.ctx, testCtx.state, tc.pod, selectedNodeName)
-						t.Run("unreserverAfterBindFailure", func(t *testing.T) {
-							testCtx.verify(t, *tc.want.unreserveAfterBindFailure, initialObjects, nil, status)
+						initialObjects = testCtx.listAll(tCtx)
+						testCtx.p.Unreserve(tCtx, testCtx.state, tc.pod, selectedNodeName)
+						tCtx.Run("unreserverAfterBindFailure", func(tCtx ktesting.TContext) {
+							testCtx.verify(tCtx, *tc.want.unreserveAfterBindFailure, initialObjects, nil, status)
 						})
 					} else if status.IsSuccess() {
-						initialObjects = testCtx.listAll(t)
-						initialObjects = testCtx.updateAPIServer(t, initialObjects, tc.prepare.postbind)
+						initialObjects = testCtx.listAll(tCtx)
+						initialObjects = testCtx.updateAPIServer(tCtx, initialObjects, tc.prepare.postbind)
 					}
 				}
 			} else if len(potentialNodes) == 0 {
-				initialObjects = testCtx.listAll(t)
-				initialObjects = testCtx.updateAPIServer(t, initialObjects, tc.prepare.postfilter)
-				result, status := testCtx.p.PostFilter(testCtx.ctx, testCtx.state, tc.pod, nil /* filteredNodeStatusMap not used by plugin */)
-				t.Run("postfilter", func(t *testing.T) {
-					assert.Equal(t, tc.want.postFilterResult, result)
-					testCtx.verify(t, tc.want.postfilter, initialObjects, nil, status)
+				initialObjects = testCtx.listAll(tCtx)
+				initialObjects = testCtx.updateAPIServer(tCtx, initialObjects, tc.prepare.postfilter)
+				result, status := testCtx.p.PostFilter(tCtx, testCtx.state, tc.pod, nil /* filteredNodeStatusMap not used by plugin */)
+				tCtx.Run("postfilter", func(tCtx ktesting.TContext) {
+					assert.Equal(tCtx, tc.want.postFilterResult, result)
+					testCtx.verify(tCtx, tc.want.postfilter, initialObjects, nil, status)
 				})
 			}
 			if tc.metrics != nil {
-				tc.metrics(t, registry)
+				tc.metrics(tCtx, registry)
 			}
 		})
 	}
@@ -2627,11 +3000,18 @@ func setupMetrics(features feature.Features) compbasemetrics.KubeRegistry {
 		testRegistry.MustRegister(metrics.ResourceClaimCreatesTotal)
 		metrics.ResourceClaimCreatesTotal.Reset()
 	}
+	// DRA DeviceBindingConditions metrics.
+	if features.EnableDRADeviceBindingConditions {
+		testRegistry.MustRegister(metrics.DRABindingConditionsAllocationsTotal)
+		testRegistry.MustRegister(metrics.DRABindingConditionsPreBindDuration)
+
+		metrics.DRABindingConditionsAllocationsTotal.Reset()
+		metrics.DRABindingConditionsPreBindDuration.Reset()
+	}
 	return testRegistry
 }
 
 type testContext struct {
-	ctx             context.Context
 	client          *fake.Clientset
 	informerFactory informers.SharedInformerFactory
 	draManager      *DefaultDRAManager
@@ -2640,18 +3020,18 @@ type testContext struct {
 	state           fwk.CycleState
 }
 
-func (tc *testContext) verify(t *testing.T, expected result, initialObjects []metav1.Object, result interface{}, status *fwk.Status) {
-	t.Helper()
+func (tc *testContext) verify(tCtx ktesting.TContext, expected result, initialObjects []metav1.Object, result interface{}, status *fwk.Status) {
+	tCtx.Helper()
 	if expected.status == nil {
-		assert.Nil(t, status)
+		assert.Nil(tCtx, status)
 	} else if actualErr := status.AsError(); actualErr != nil {
 		// Compare only the error strings.
-		assert.ErrorContains(t, actualErr, expected.status.AsError().Error())
+		assert.ErrorContains(tCtx, actualErr, expected.status.AsError().Error())
 	} else {
-		assert.Equal(t, expected.status, status)
+		assert.Equal(tCtx, expected.status, status)
 	}
-	objects := tc.listAll(t)
-	wantObjects := update(t, initialObjects, expected.changes)
+	objects := tc.listAll(tCtx)
+	wantObjects := update(initialObjects, expected.changes)
 	wantObjects = append(wantObjects, expected.added...)
 	for _, remove := range expected.removed {
 		for i, obj := range wantObjects {
@@ -2674,12 +3054,20 @@ func (tc *testContext) verify(t *testing.T, expected result, initialObjects []me
 	// Sometimes assert strips the diff too much, let's do it ourselves...
 	ignoreFieldsInResourceClaims := []cmp.Option{
 		cmpopts.IgnoreFields(metav1.ObjectMeta{}, "UID", "ResourceVersion"),
-		cmpopts.IgnoreFields(resourceapi.AllocationResult{}, "AllocationTimestamp"),
+		cmp.Transformer("AllocationTimestamp", func(result resourceapi.AllocationResult) resourceapi.AllocationResult {
+			// Replace all allocation timestamps with the empty timestamp before comparison
+			// because the actual value is unpredictable (not running in a synctest bubble).
+			if result.AllocationTimestamp != nil {
+				result.AllocationTimestamp = new(metav1.Time)
+			}
+			return result
+		}),
 		// It does not matter which specific device is allocated for the testing purpose.
 		cmpopts.IgnoreFields(resourceapi.DeviceRequestAllocationResult{}, "Device"),
 	}
+
 	if diff := cmp.Diff(wantObjects, objects, ignoreFieldsInResourceClaims...); diff != "" {
-		t.Errorf("Stored objects are different (- expected, + actual):\n%s", diff)
+		tCtx.Errorf("Stored objects are different (- expected, + actual):\n%s", diff)
 	}
 
 	var expectAssumedClaims []metav1.Object
@@ -2694,13 +3082,13 @@ func (tc *testContext) verify(t *testing.T, expected result, initialObjects []me
 	if len(expectAssumedClaims) == 0 && len(actualAssumedClaims) != 0 {
 		// In case we delete the claim API object,  wait for assumed cache to sync with informer,
 		// then assumed cache should be empty.
-		err := wait.PollUntilContextTimeout(tc.ctx, 200*time.Millisecond, time.Minute, true,
+		err := wait.PollUntilContextTimeout(tCtx, 200*time.Millisecond, time.Minute, true,
 			func(ctx context.Context) (bool, error) {
 				actualAssumedClaims, sameAssumedClaims = tc.listAssumedClaims()
 				return len(actualAssumedClaims) == 0, nil
 			})
 		if err != nil || len(actualAssumedClaims) != 0 {
-			t.Errorf("Assumed claims are different, err=%v, expected: nil, actual:\n%v", err, actualAssumedClaims)
+			tCtx.Errorf("Assumed claims are different, err=%v, expected: nil, actual:\n%v", err, actualAssumedClaims)
 		}
 	}
 	if len(expectAssumedClaims) > 0 {
@@ -2719,23 +3107,22 @@ func (tc *testContext) verify(t *testing.T, expected result, initialObjects []me
 				}
 			}
 			if !seen {
-				t.Errorf("Assumed claims are different, expected: %v not found", expected)
+				tCtx.Errorf("Assumed claims are different, expected: %v not found", expected)
 			}
 		}
 	}
 
 	actualInFlightClaims := tc.listInFlightClaims()
 	if diff := cmp.Diff(expected.inFlightClaims, actualInFlightClaims, ignoreFieldsInResourceClaims...); diff != "" {
-		t.Errorf("In-flight claims are different (- expected, + actual):\n%s", diff)
+		tCtx.Errorf("In-flight claims are different (- expected, + actual):\n%s", diff)
 	}
 }
 
-func (tc *testContext) listAll(t *testing.T) (objects []metav1.Object) {
-	t.Helper()
-	claims, err := tc.client.ResourceV1().ResourceClaims("").List(tc.ctx, metav1.ListOptions{})
-	require.NoError(t, err, "list claims")
+func (tc *testContext) listAll(tCtx ktesting.TContext) (objects []metav1.Object) {
+	tCtx.Helper()
+	claims, err := tc.client.ResourceV1().ResourceClaims("").List(tCtx, metav1.ListOptions{})
+	tCtx.ExpectNoError(err, "list claims")
 	for _, claim := range claims.Items {
-		claim := claim
 		objects = append(objects, &claim)
 	}
 	sortObjects(objects)
@@ -2771,21 +3158,19 @@ func (tc *testContext) listInFlightClaims() []metav1.Object {
 }
 
 // updateAPIServer modifies objects and stores any changed object in the API server.
-func (tc *testContext) updateAPIServer(t *testing.T, objects []metav1.Object, updates change) []metav1.Object {
-	modified := update(t, objects, updates)
+func (tc *testContext) updateAPIServer(tCtx ktesting.TContext, objects []metav1.Object, updates change) []metav1.Object {
+	modified := update(objects, updates)
 	for i := range modified {
 		obj := modified[i]
 		if diff := cmp.Diff(objects[i], obj); diff != "" {
-			t.Logf("Updating %T %q, diff (-old, +new):\n%s", obj, obj.GetName(), diff)
+			tCtx.Logf("Updating %T %q, diff (-old, +new):\n%s", obj, obj.GetName(), diff)
 			switch obj := obj.(type) {
 			case *resourceapi.ResourceClaim:
-				obj, err := tc.client.ResourceV1().ResourceClaims(obj.Namespace).Update(tc.ctx, obj, metav1.UpdateOptions{})
-				if err != nil {
-					t.Fatalf("unexpected error during prepare update: %v", err)
-				}
+				obj, err := tc.client.ResourceV1().ResourceClaims(obj.Namespace).Update(tCtx, obj, metav1.UpdateOptions{})
+				tCtx.ExpectNoError(err, "prepare update")
 				modified[i] = obj
 			default:
-				t.Fatalf("unsupported object type %T", obj)
+				tCtx.Fatalf("unsupported object type %T", obj)
 			}
 		}
 	}
@@ -2804,7 +3189,7 @@ func sortObjects(objects []metav1.Object) {
 // update walks through all existing objects, finds the corresponding update
 // function based on name and kind, and replaces those objects that have an
 // update function. The rest is left unchanged.
-func update(t *testing.T, objects []metav1.Object, updates change) []metav1.Object {
+func update(objects []metav1.Object, updates change) []metav1.Object {
 	var updated []metav1.Object
 
 	for _, obj := range objects {
@@ -2820,12 +3205,10 @@ func update(t *testing.T, objects []metav1.Object, updates change) []metav1.Obje
 	return updated
 }
 
-func setup(t *testing.T, args *config.DynamicResourcesArgs, nodes []*v1.Node, claims []*resourceapi.ResourceClaim, classes []*resourceapi.DeviceClass, objs []apiruntime.Object, features feature.Features, failPatch bool, apiReactors []cgotesting.Reactor) (result *testContext) {
-	t.Helper()
+func setup(tCtx ktesting.TContext, args *config.DynamicResourcesArgs, nodes []*v1.Node, claims []*resourceapi.ResourceClaim, classes []*resourceapi.DeviceClass, objs []apiruntime.Object, features feature.Features, failPatch bool, apiReactors []cgotesting.Reactor) (result *testContext) {
+	tCtx.Helper()
 
 	tc := &testContext{}
-	tCtx := ktesting.Init(t)
-	tc.ctx = tCtx
 
 	tc.client = fake.NewSimpleClientset(objs...)
 	reactor := createReactor(tc.client.Tracker(), failPatch)
@@ -2834,15 +3217,17 @@ func setup(t *testing.T, args *config.DynamicResourcesArgs, nodes []*v1.Node, cl
 	tc.client.ReactionChain = append(apiReactors, tc.client.ReactionChain...)
 
 	tc.informerFactory = informers.NewSharedInformerFactory(tc.client, 0)
+	var doneCheckers []cache.DoneChecker
 	resourceSliceTrackerOpts := resourceslicetracker.Options{
 		EnableDeviceTaintRules: true,
 		SliceInformer:          tc.informerFactory.Resource().V1().ResourceSlices(),
-		TaintInformer:          tc.informerFactory.Resource().V1alpha3().DeviceTaintRules(),
+		TaintInformer:          tc.informerFactory.Resource().V1beta2().DeviceTaintRules(),
 		ClassInformer:          tc.informerFactory.Resource().V1().DeviceClasses(),
 		KubeClient:             tc.client,
 	}
 	resourceSliceTracker, err := resourceslicetracker.StartTracker(tCtx, resourceSliceTrackerOpts)
-	require.NoError(t, err, "couldn't start resource slice tracker")
+	require.NoError(tCtx, err, "couldn't start resource slice tracker")
+	doneCheckers = append(doneCheckers, resourceSliceTracker.HasSyncedChecker())
 
 	claimsCache := assumecache.NewAssumeCache(tCtx.Logger(), tc.informerFactory.Resource().V1().ResourceClaims().Informer(), "resource claim", "", nil)
 	// NewAssumeCache calls the informer's AddEventHandler method to register
@@ -2855,14 +3240,14 @@ func setup(t *testing.T, args *config.DynamicResourcesArgs, nodes []*v1.Node, cl
 	// This is not the registered handler that is used by the DRA
 	// manager, but it is close enough because the assume cache
 	// uses a single boolean for "is synced" for all handlers.
-	registeredHandler := claimsCache.AddEventHandler(cache.ResourceEventHandlerFuncs{})
+	doneCheckers = append(doneCheckers, claimsCache.AddEventHandler(cache.ResourceEventHandlerFuncs{}).HasSyncedChecker())
 
 	tc.draManager = NewDRAManager(tCtx, claimsCache, resourceSliceTracker, tc.informerFactory)
 	if features.EnableDRAExtendedResource {
 		cache := tc.draManager.DeviceClassResolver().(*extendedresourcecache.ExtendedResourceCache)
-		if _, err := tc.informerFactory.Resource().V1().DeviceClasses().Informer().AddEventHandler(cache); err != nil {
-			tCtx.Logger().Error(err, "failed to add device class informer event handler")
-		}
+		deviceClassHandlerRegistration, err := tc.informerFactory.Resource().V1().DeviceClasses().Informer().AddEventHandler(cache)
+		require.NoError(tCtx, err, "failed to add device class informer event handler")
+		doneCheckers = append(doneCheckers, deviceClassHandlerRegistration.HasSyncedChecker())
 	}
 
 	opts := []runtime.Option{
@@ -2872,44 +3257,44 @@ func setup(t *testing.T, args *config.DynamicResourcesArgs, nodes []*v1.Node, cl
 		runtime.WithSharedDRAManager(tc.draManager),
 	}
 	fh, err := runtime.NewFramework(tCtx, nil, nil, opts...)
-	if err != nil {
-		t.Fatal(err)
-	}
+	tCtx.ExpectNoError(err, "create scheduler framework")
+	tCtx.Cleanup(func() {
+		tCtx.Cancel("test has completed")
+		runtime.WaitForShutdown(fh)
+	})
 
 	if args == nil {
 		args = getDefaultDynamicResourcesArgs()
 	}
 	pl, err := New(tCtx, args, fh, features)
-	if err != nil {
-		t.Fatal(err)
-	}
+	tCtx.ExpectNoError(err, "create plugin")
 	tc.p = pl.(*DynamicResources)
 
 	// The tests use the API to create the objects because then reactors
 	// get triggered.
 	for _, claim := range claims {
-		_, err := tc.client.ResourceV1().ResourceClaims(claim.Namespace).Create(tc.ctx, claim, metav1.CreateOptions{})
-		require.NoError(t, err, "create resource claim")
+		_, err := tc.client.ResourceV1().ResourceClaims(claim.Namespace).Create(tCtx, claim, metav1.CreateOptions{})
+		tCtx.ExpectNoError(err, "create resource claim")
 	}
 	for _, class := range classes {
-		_, err := tc.client.ResourceV1().DeviceClasses().Create(tc.ctx, class, metav1.CreateOptions{})
-		require.NoError(t, err, "create resource class")
+		_, err := tc.client.ResourceV1().DeviceClasses().Create(tCtx, class, metav1.CreateOptions{})
+		tCtx.ExpectNoError(err, "create resource class")
 	}
 
-	tc.informerFactory.Start(tc.ctx.Done())
-	t.Cleanup(func() {
+	tc.informerFactory.Start(tCtx.Done())
+	tCtx.Cleanup(func() {
 		// Need to cancel before waiting for the shutdown.
 		tCtx.Cancel("test is done")
 		// Now we can wait for all goroutines to stop.
 		tc.informerFactory.Shutdown()
 	})
 
-	tc.informerFactory.WaitForCacheSync(tc.ctx.Done())
-	// The above does not tell us if the registered handler (from NewAssumeCache)
-	// is synced, we need to wait until HasSynced of the handler returns
-	// true, this ensures that the assume cache is in sync with the informer's
+	tc.informerFactory.WaitForCacheSync(tCtx.Done())
+	// The above does not tell us if the registered handlers (e.g. from NewAssumeCache)
+	// are synced, we need to wait until the event handlers confirm that they are synced.
+	// This ensures that the assume cache is in sync with the informer's
 	// store which has been informed by at least one full LIST of the underlying storage.
-	cache.WaitForCacheSync(tc.ctx.Done(), registeredHandler.HasSynced, resourceSliceTracker.HasSynced)
+	cache.WaitFor(tCtx, "event handlers", doneCheckers...)
 
 	for _, node := range nodes {
 		nodeInfo := framework.NewNodeInfo()
@@ -2984,7 +3369,7 @@ func createReactor(tracker cgotesting.ObjectTracker, failPatch bool) func(action
 				return true, nil, errors.New("internal error: unexpected old object type")
 			}
 			if oldObjMeta.GetResourceVersion() != resourceVersion {
-				return true, nil, errors.New("ResourceVersion must match the object that gets updated")
+				return true, nil, apierrors.NewConflict(action.GetResource().GroupResource(), obj.GetName(), errors.New("ResourceVersion must match the object that gets updated"))
 			}
 
 			obj.SetResourceVersion(fmt.Sprintf("%d", resourceVersionCounter))
@@ -2994,7 +3379,10 @@ func createReactor(tracker cgotesting.ObjectTracker, failPatch bool) func(action
 	}
 }
 
-func Test_isSchedulableAfterClaimChange(t *testing.T) {
+func TestIsSchedulableAfterClaimChange(t *testing.T) {
+	testIsSchedulableAfterClaimChange(ktesting.Init(t))
+}
+func testIsSchedulableAfterClaimChange(tCtx ktesting.TContext) {
 	testcases := map[string]struct {
 		pod            *v1.Pod
 		claims         []*resourceapi.ResourceClaim
@@ -3081,13 +3469,12 @@ func Test_isSchedulableAfterClaimChange(t *testing.T) {
 	}
 
 	for name, tc := range testcases {
-		t.Run(name, func(t *testing.T) {
-			logger, tCtx := ktesting.NewTestContext(t)
+		tCtx.SyncTest(name, func(tCtx ktesting.TContext) {
 			features := feature.Features{
 				EnableDRASchedulerFilterTimeout: true,
 				EnableDynamicResourceAllocation: true,
 			}
-			testCtx := setup(t, nil, nil, tc.claims, nil, nil, features, false, nil)
+			testCtx := setup(tCtx, nil, nil, tc.claims, nil, nil, features, false, nil)
 			oldObj := tc.oldObj
 			newObj := tc.newObj
 			if claim, ok := tc.newObj.(*resourceapi.ResourceClaim); ok {
@@ -3099,13 +3486,13 @@ func Test_isSchedulableAfterClaimChange(t *testing.T) {
 					createClaim.UID = ""
 					storedClaim, err := testCtx.client.ResourceV1().ResourceClaims(createClaim.Namespace).Create(tCtx, createClaim, metav1.CreateOptions{})
 					if err != nil {
-						t.Fatalf("create claim: expected no error, got: %v", err)
+						tCtx.Fatalf("create claim: expected no error, got: %v", err)
 					}
 					claim = storedClaim
 				} else {
 					cachedClaim, err := testCtx.draManager.resourceClaimTracker.cache.Get(claimKey)
 					if err != nil {
-						t.Fatalf("retrieve old claim: expected no error, got: %v", err)
+						tCtx.Fatalf("retrieve old claim: expected no error, got: %v", err)
 					}
 					updateClaim := claim.DeepCopy()
 					// The test claim doesn't have those (generated dynamically), so copy them.
@@ -3114,44 +3501,46 @@ func Test_isSchedulableAfterClaimChange(t *testing.T) {
 
 					storedClaim, err := testCtx.client.ResourceV1().ResourceClaims(updateClaim.Namespace).Update(tCtx, updateClaim, metav1.UpdateOptions{})
 					if err != nil {
-						t.Fatalf("update claim: expected no error, got: %v", err)
+						tCtx.Fatalf("update claim: expected no error, got: %v", err)
 					}
 					claim = storedClaim
 				}
 
 				// Eventually the assume cache will have it, too.
-				require.EventuallyWithT(t, func(t *assert.CollectT) {
-					cachedClaim, err := testCtx.draManager.resourceClaimTracker.cache.Get(claimKey)
-					require.NoError(t, err, "retrieve claim")
-					if cachedClaim.(*resourceapi.ResourceClaim).ResourceVersion != claim.ResourceVersion {
-						t.Errorf("cached claim not updated yet")
-					}
-				}, time.Minute, time.Second, "claim assume cache must have new or updated claim")
+				tCtx.Wait()
+				cachedClaim, err := testCtx.draManager.resourceClaimTracker.cache.Get(claimKey)
+				tCtx.ExpectNoError(err, "retrieve claim")
+				if cachedClaim.(*resourceapi.ResourceClaim).ResourceVersion != claim.ResourceVersion {
+					tCtx.Errorf("cached claim not updated yet")
+				}
 
 				// This has the actual UID and ResourceVersion,
 				// which is relevant for
 				// isSchedulableAfterClaimChange.
 				newObj = claim
 			}
-			gotHint, err := testCtx.p.isSchedulableAfterClaimChange(logger, tc.pod, oldObj, newObj)
+			gotHint, err := testCtx.p.isSchedulableAfterClaimChange(tCtx.Logger(), tc.pod, oldObj, newObj)
 			if tc.wantErr {
 				if err == nil {
-					t.Fatal("want an error, got none")
+					tCtx.Fatal("want an error, got none")
 				}
 				return
 			}
 
 			if err != nil {
-				t.Fatalf("want no error, got: %v", err)
+				tCtx.Fatalf("want no error, got: %v", err)
 			}
 			if tc.wantHint != gotHint {
-				t.Fatalf("want %#v, got %#v", tc.wantHint.String(), gotHint.String())
+				tCtx.Fatalf("want %#v, got %#v", tc.wantHint.String(), gotHint.String())
 			}
 		})
 	}
 }
 
-func Test_isSchedulableAfterPodChange(t *testing.T) {
+func TestIsSchedulableAfterPodChange(t *testing.T) {
+	testIsSchedulableAfterPodChange(ktesting.Init(t))
+}
+func testIsSchedulableAfterPodChange(tCtx ktesting.TContext) {
 	testcases := map[string]struct {
 		objs     []apiruntime.Object
 		pod      *v1.Pod
@@ -3205,26 +3594,25 @@ func Test_isSchedulableAfterPodChange(t *testing.T) {
 	}
 
 	for name, tc := range testcases {
-		t.Run(name, func(t *testing.T) {
-			logger, _ := ktesting.NewTestContext(t)
+		tCtx.Run(name, func(tCtx ktesting.TContext) {
 			features := feature.Features{
 				EnableDRASchedulerFilterTimeout: true,
 				EnableDynamicResourceAllocation: true,
 			}
-			testCtx := setup(t, nil, nil, tc.claims, nil, tc.objs, features, false, nil)
-			gotHint, err := testCtx.p.isSchedulableAfterPodChange(logger, tc.pod, nil, tc.obj)
+			testCtx := setup(tCtx, nil, nil, tc.claims, nil, tc.objs, features, false, nil)
+			gotHint, err := testCtx.p.isSchedulableAfterPodChange(tCtx.Logger(), tc.pod, nil, tc.obj)
 			if tc.wantErr {
 				if err == nil {
-					t.Fatal("want an error, got none")
+					tCtx.Fatal("want an error, got none")
 				}
 				return
 			}
 
 			if err != nil {
-				t.Fatalf("want no error, got: %v", err)
+				tCtx.Fatalf("want no error, got: %v", err)
 			}
 			if tc.wantHint != gotHint {
-				t.Fatalf("want %#v, got %#v", tc.wantHint.String(), gotHint.String())
+				tCtx.Fatalf("want %#v, got %#v", tc.wantHint.String(), gotHint.String())
 			}
 		})
 	}
@@ -3265,7 +3653,7 @@ func TestAllocatorSelection(t *testing.T) {
 		// Alpha features need the experimental implementation.
 		"alpha": {
 			features:             "AllAlpha=true,AllBeta=true",
-			expectImplementation: "experimental",
+			expectImplementation: "incubating",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -3712,4 +4100,175 @@ func TestNormalizeScore(t *testing.T) {
 			assert.Equal(t, tc.expectedScores, scores)
 		})
 	}
+}
+
+func TestGatherAllocatedState(t *testing.T) {
+	tCtx := ktesting.Init(t)
+	testGatherAllocatedState(tCtx)
+}
+func testGatherAllocatedState(tCtx ktesting.TContext) {
+	testcases := map[string]struct {
+		allocatedResourceClaims   []*resourceapi.ResourceClaim
+		inflightResourceClaims    map[types.UID]*resourceapi.ResourceClaim
+		enabledConsumableCapacity bool
+		expectErr                 bool
+		expectedIDAllocated       int
+		expectedSharedIDAllocated int
+		expectedConsumedCapacity  string
+	}{
+		"no-claims": {
+			expectedIDAllocated:       0,
+			expectedSharedIDAllocated: 0,
+		},
+		"single-allocated-claim": {
+			allocatedResourceClaims: []*resourceapi.ResourceClaim{
+				allocatedClaim,
+			},
+			expectedIDAllocated:       1,
+			expectedSharedIDAllocated: 0,
+		},
+		"single-allocated-claim-with-shared-device": {
+			enabledConsumableCapacity: true,
+			allocatedResourceClaims: []*resourceapi.ResourceClaim{
+				allocatedClaimWithSharedDevice,
+			},
+			expectedIDAllocated:       0,
+			expectedSharedIDAllocated: 1,
+		},
+		"single-allocated-claim-with-capacity": {
+			enabledConsumableCapacity: true,
+			allocatedResourceClaims: []*resourceapi.ResourceClaim{
+				allocatedClaimWithConsumedCapacity,
+			},
+			expectedIDAllocated:       0,
+			expectedSharedIDAllocated: 1,
+			expectedConsumedCapacity:  "1",
+		},
+		"disabled-single-allocated-claim-with-capacity": {
+			enabledConsumableCapacity: false,
+			allocatedResourceClaims: []*resourceapi.ResourceClaim{
+				allocatedClaimWithConsumedCapacity,
+			},
+			expectedIDAllocated:       1,
+			expectedSharedIDAllocated: 0,
+			expectedConsumedCapacity:  "",
+		},
+		"mixed-allocated-claim": {
+			enabledConsumableCapacity: true,
+			allocatedResourceClaims: []*resourceapi.ResourceClaim{
+				allocatedClaim,
+				allocatedClaimWithConsumedCapacity,
+			},
+			expectedIDAllocated:       1,
+			expectedSharedIDAllocated: 1,
+			expectedConsumedCapacity:  "1",
+		},
+		"add-inflight-allocated-claim-with-capacity": {
+			enabledConsumableCapacity: true,
+			allocatedResourceClaims: []*resourceapi.ResourceClaim{
+				allocatedClaim,
+				allocatedClaimWithConsumedCapacity,
+			},
+			inflightResourceClaims: map[types.UID]*resourceapi.ResourceClaim{
+				"claim-2-uid": allocatedClaimWithConsumedCapacity2,
+			},
+			expectedIDAllocated:       1,
+			expectedSharedIDAllocated: 2,
+			expectedConsumedCapacity:  "2",
+		},
+		"disabled-inflight-allocated-claim-with-capacity": {
+			enabledConsumableCapacity: false,
+			allocatedResourceClaims: []*resourceapi.ResourceClaim{
+				allocatedClaim,
+				allocatedClaimWithConsumedCapacity,
+			},
+			inflightResourceClaims: map[types.UID]*resourceapi.ResourceClaim{
+				"claim-2-uid": allocatedClaimWithConsumedCapacity2,
+			},
+			expectedIDAllocated:       2,
+			expectedSharedIDAllocated: 0,
+			expectedConsumedCapacity:  "",
+		},
+	}
+	for name, tc := range testcases {
+		tCtx.Run(name, func(tCtx ktesting.TContext) {
+			featuregatetesting.SetFeatureGateDuringTest(tCtx, utilfeature.DefaultFeatureGate, features.DRAConsumableCapacity, tc.enabledConsumableCapacity)
+
+			tCtx.Helper()
+			logger := klog.FromContext(tCtx)
+			draManager := &DefaultDRAManager{
+				resourceClaimTracker: &claimTracker{
+					inFlightAllocations: &sync.Map{},
+					allocatedDevices:    newAllocatedDevices(logger),
+				},
+			}
+			for _, obj := range tc.allocatedResourceClaims {
+				draManager.resourceClaimTracker.allocatedDevices.handlers().OnAdd(obj, false)
+			}
+			if tc.inflightResourceClaims != nil {
+				for claimUID, obj := range tc.inflightResourceClaims {
+					err := draManager.resourceClaimTracker.SignalClaimPendingAllocation(claimUID, obj)
+					if err != nil {
+						if !tc.expectErr {
+							tCtx.Fatalf("unexpected error: %v", err)
+							return
+						}
+					}
+					if tc.expectErr {
+						tCtx.Fatal("expected error, got none")
+					}
+				}
+			}
+
+			// Start the test from here
+			allocatedState, err := draManager.ResourceClaims().GatherAllocatedState()
+			if err != nil {
+				if !tc.expectErr {
+					tCtx.Fatalf("unexpected error: %v", err)
+					return
+				}
+			}
+			if tc.expectErr {
+				tCtx.Fatal("expected error, got none")
+			}
+			allocatedDeviceIDs := allocatedState.AllocatedDevices
+			allocatedSharedDeviceIDs := allocatedState.AllocatedSharedDeviceIDs
+			aggregatedCapacity := allocatedState.AggregatedCapacity
+
+			// Verify the counts match expectations
+			if allocatedDeviceIDs.Len() != tc.expectedIDAllocated {
+				tCtx.Errorf("expected %d allocated device IDs, got %d", tc.expectedIDAllocated, allocatedDeviceIDs.Len())
+			}
+			if allocatedSharedDeviceIDs.Len() != tc.expectedSharedIDAllocated {
+				tCtx.Errorf("expected %d allocated shared device IDs, got %d", tc.expectedSharedIDAllocated, allocatedSharedDeviceIDs.Len())
+			}
+
+			// Verify aggregated capacity is initialized
+			if aggregatedCapacity == nil {
+				tCtx.Error("aggregatedCapacity should not be nil")
+			}
+			if tc.expectedConsumedCapacity != "" {
+				if len(aggregatedCapacity) == 0 {
+					tCtx.Errorf("expected consumed capacity, got empty")
+				}
+				deviceID := schedulerapi.MakeDeviceID(driver, nodeName, sharedDeviceName)
+				capacity := aggregatedCapacity[deviceID]
+				if capacity == nil {
+					tCtx.Errorf("expected aggregated capacity of %s, got nil", deviceID)
+					return
+				}
+				value := capacity[capacityName]
+				if value == nil {
+					tCtx.Errorf("expected value of %s, got nil", capacityName)
+					return
+				}
+				if value.Cmp(apiresource.MustParse(tc.expectedConsumedCapacity)) != 0 {
+					tCtx.Errorf("expected value of %s to be %s, got %s", capacityName, tc.expectedConsumedCapacity, value)
+				}
+			} else if len(aggregatedCapacity) > 0 {
+				tCtx.Errorf("got unexpected consumed capacity")
+			}
+		})
+	}
+
 }

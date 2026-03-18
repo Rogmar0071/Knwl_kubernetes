@@ -17,8 +17,6 @@ limitations under the License.
 package framework
 
 import (
-	"time"
-
 	v1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	storagev1 "k8s.io/api/storage/v1"
@@ -50,6 +48,13 @@ type StorageInfoLister interface {
 type SharedLister interface {
 	NodeInfos() NodeInfoLister
 	StorageInfos() StorageInfoLister
+	PodGroupStates() PodGroupStateLister
+}
+
+// PodGroupStateLister provides read access to pod group states.
+type PodGroupStateLister interface {
+	// Get returns the PodGroupState of the given pod group.
+	Get(namespace string, podGroupName string) (PodGroupState, error)
 }
 
 type CSINodeLister interface {
@@ -146,17 +151,18 @@ type CSIManager interface {
 	CSINodes() CSINodeLister
 }
 
-// WorkloadManager provides an interface for scheduling plugins to provide workload-aware scheduling.
-// It acts as the central source of truth for runtime information about workloads.
-type WorkloadManager interface {
-	// PodGroupInfo retrieves the runtime state for a specific pod group, identified by workload's namespace and reference.
-	PodGroupInfo(namespace string, workloadRef *v1.WorkloadReference) (PodGroupInfo, error)
+// PodGroupManager provides an interface for runtime information about pod groups in the scheduler cache.
+type PodGroupManager interface {
+	// PodGroupStates returns the PodGroupStateLister.
+	PodGroupStates() PodGroupStateLister
 }
 
-// PodGroupInfo provides an interface to view and modify the state of a single pod group.
-type PodGroupInfo interface {
+// PodGroupState provides an interface to view the state of a single pod group.
+type PodGroupState interface {
 	// AllPods returns the UIDs of all pods known to the scheduler for this group.
 	AllPods() sets.Set[types.UID]
+	// AllPodsCount returns the number of all pods known to the scheduler for this group.
+	AllPodsCount() int
 	// UnscheduledPods returns all pods that are unscheduled for this group,
 	// i.e., are neither assumed nor assigned.
 	// The returned map type corresponds to the argument of the PodActivator.Activate method.
@@ -166,11 +172,8 @@ type PodGroupInfo interface {
 	AssumedPods() sets.Set[types.UID]
 	// AssignedPods returns the UIDs of all pods already assigned (bound) for this group.
 	AssignedPods() sets.Set[types.UID]
-	// AssumePod marks a pod as having reached the Reserve stage.
-	AssumePod(podUID types.UID)
-	// ForgetPod removes a pod from the assumed state.
-	ForgetPod(podUID types.UID)
-	// SchedulingTimeout returns the remaining time until the pod group scheduling times out.
-	// A new deadline is created if one doesn't exist, or if the previous one has expired.
-	SchedulingTimeout() time.Duration
+	// ScheduledPods returns the pods that are either assumed or assigned for this pod group.
+	ScheduledPods() []*v1.Pod
+	// ScheduledPodsCount returns the number of pods for this group that are either assumed or assigned.
+	ScheduledPodsCount() int
 }

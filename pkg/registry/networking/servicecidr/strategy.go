@@ -19,6 +19,8 @@ package servicecidr
 import (
 	"context"
 
+	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -27,7 +29,6 @@ import (
 	"k8s.io/kubernetes/pkg/api/legacyscheme"
 	"k8s.io/kubernetes/pkg/apis/networking"
 	"k8s.io/kubernetes/pkg/apis/networking/validation"
-	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 )
 
 // serviceCIDRStrategy implements verification logic for ServiceCIDR allocators.
@@ -54,11 +55,15 @@ func (serviceCIDRStrategy) NamespaceScoped() bool {
 // and should not be modified by the user.
 func (serviceCIDRStrategy) GetResetFields() map[fieldpath.APIVersion]*fieldpath.Set {
 	fields := map[fieldpath.APIVersion]*fieldpath.Set{
-		"networking/v1": fieldpath.NewSet(
-			fieldpath.MakePathOrDie("status"),
+		"networking.k8s.io/v1": fieldpath.NewSet(
+		// Disabled to match PrepareForCreate/PrepareForUpdate, which do not wipe fields
+		// https://github.com/kubernetes/kubernetes/issues/137680
+		// fieldpath.MakePathOrDie("status"),
 		),
-		"networking/v1beta1": fieldpath.NewSet(
-			fieldpath.MakePathOrDie("status"),
+		"networking.k8s.io/v1beta1": fieldpath.NewSet(
+		// Disabled to match PrepareForCreate/PrepareForUpdate, which do not wipe fields
+		// https://github.com/kubernetes/kubernetes/issues/137680
+		// fieldpath.MakePathOrDie("status"),
 		),
 	}
 	return fields
@@ -128,10 +133,12 @@ var StatusStrategy = serviceCIDRStatusStrategy{Strategy}
 // and should not be modified by the user.
 func (serviceCIDRStatusStrategy) GetResetFields() map[fieldpath.APIVersion]*fieldpath.Set {
 	fields := map[fieldpath.APIVersion]*fieldpath.Set{
-		"networking/v1": fieldpath.NewSet(
+		"networking.k8s.io/v1": fieldpath.NewSet(
+			fieldpath.MakePathOrDie("metadata"),
 			fieldpath.MakePathOrDie("spec"),
 		),
-		"networking/v1beta1": fieldpath.NewSet(
+		"networking.k8s.io/v1beta1": fieldpath.NewSet(
+			fieldpath.MakePathOrDie("metadata"),
 			fieldpath.MakePathOrDie("spec"),
 		),
 	}

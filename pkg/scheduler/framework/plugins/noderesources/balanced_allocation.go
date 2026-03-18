@@ -41,6 +41,7 @@ type BalancedAllocation struct {
 
 var _ fwk.PreScorePlugin = &BalancedAllocation{}
 var _ fwk.ScorePlugin = &BalancedAllocation{}
+var _ fwk.SignPlugin = &BalancedAllocation{}
 
 // BalancedAllocationName is the name of the plugin used in the plugin registry and configurations.
 const (
@@ -116,6 +117,31 @@ func (ba *BalancedAllocation) Name() string {
 	return BalancedAllocationName
 }
 
+// Filtering and scoring based on the container resources and overheads.
+func (pl *BalancedAllocation) SignPod(ctx context.Context, pod *v1.Pod) ([]fwk.SignFragment, *fwk.Status) {
+	opts := ResourceRequestsOptions{
+		EnablePodLevelResources:   pl.enablePodLevelResources,
+		EnableDRAExtendedResource: pl.enableDRAExtendedResource,
+	}
+	if pl.enableDRAExtendedResource {
+		podRequest := computePodResourceRequest(pod, opts)
+		for rName, rQuant := range podRequest.ScalarResources {
+			// Skip in case request quantity is zero
+			if rQuant == 0 {
+				continue
+			}
+
+			if shouldDelegateResourceToDRA(rName, nil, pl.draManager, opts) {
+				return nil, fwk.NewStatus(fwk.Unschedulable, "signature disabled when dra extended resources are used in the cluster")
+			}
+		}
+	}
+
+	return []fwk.SignFragment{
+		{Key: fwk.ResourcesSignerName, Value: computePodResourceRequest(pod, opts)},
+	}, nil
+}
+
 // Score invoked at the score extension point.
 func (ba *BalancedAllocation) Score(ctx context.Context, state fwk.CycleState, pod *v1.Pod, nodeInfo fwk.NodeInfo) (int64, *fwk.Status) {
 	s, err := getBalancedAllocationPreScoreState(state)
@@ -169,18 +195,36 @@ func NewBalancedAllocation(_ context.Context, baArgs runtime.Object, h fwk.Handl
 			scorer:                          balancedResourceScorer,
 			useRequested:                    true,
 			resources:                       args.Resources,
+			enableInPlacePodLevelResourcesVerticalScaling: fts.EnableInPlacePodLevelResourcesVerticalScaling,
+			draManager: h.SharedDRAManager(),
 		},
 	}, nil
 }
 
-func balancedResourceScorer(requested, allocable []int64) int64 {
+func balancedResourceScorer(requested, allocated, allocatable []int64) int64 {
+	// Compute the score for the node with pending pod requests
+	scoreWithPod := balancedResourceScore(requested, allocatable)
+	// Compute the score for the node without pending pod requests
+	scoreWithoutPod := balancedResourceScore(allocated, allocatable)
+	// Score based on the improvement to the node balance (before vs after adding the pod).
+	// Scores with/without pod are in range [MaxNodeScore/2, MaxNodeScore].
+	// Therefore, their difference will be in range [-MaxNodeScore/2, MaxNodeScore/2].
+	// This operation brings the range back to [MaxNodeScore/2, MaxNodeScore]
+	// to be closer to the original implementation that only considered the score after adding the pod.
+	// If the difference to the balance is small, the score will be around 75.
+	// If the balance is improved, the score will move towards 100.
+	// If the balance is decreased, the score will move towards 50.
+	return fwk.MaxNodeScore/2 + (fwk.MaxNodeScore/2+scoreWithPod-scoreWithoutPod)/2
+}
+
+func balancedResourceScore(requested, allocatable []int64) int64 {
 	var resourceToFractions []float64
 	var totalFraction float64
 	for i := range requested {
-		if allocable[i] == 0 {
+		if allocatable[i] == 0 {
 			continue
 		}
-		fraction := float64(requested[i]) / float64(allocable[i])
+		fraction := float64(requested[i]) / float64(allocatable[i])
 		if fraction > 1 {
 			fraction = 1
 		}

@@ -127,8 +127,8 @@ func (fixedResultTagValidator) toFixedResultArgs(in codetags.Tag) (fixedResultAr
 func (frtv fixedResultTagValidator) Docs() TagDoc {
 	doc := TagDoc{
 		Tag:            frtv.TagName(),
-		StabilityLevel: Alpha,
-		Scopes:         frtv.ValidScopes().UnsortedList(),
+		StabilityLevel: TagStabilityLevelAlpha,
+		Scopes:         sets.List(frtv.ValidScopes()),
 	}
 	doc.PayloadsType = codetags.ValueTypeString
 	if frtv.error {

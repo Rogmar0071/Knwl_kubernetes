@@ -29,8 +29,8 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	v1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
-	resourcealphaapi "k8s.io/api/resource/v1alpha3"
-	schedulingapi "k8s.io/api/scheduling/v1alpha1"
+	resourcebetaapi "k8s.io/api/resource/v1beta2"
+	schedulingapi "k8s.io/api/scheduling/v1alpha2"
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -184,11 +184,11 @@ func TestEventHandlers_MoveToActiveOnNominatedNodeUpdate(t *testing.T) {
 					// disable backoff queue
 					internalqueue.WithPodInitialBackoffDuration(0),
 					internalqueue.WithPodMaxBackoffDuration(0))
-				schedulerCache := internalcache.New(ctx, 30*time.Second, nil)
+				schedulerCache := internalcache.New(ctx, nil, false)
 
 				// Put test pods into unschedulable queue
 				for _, pod := range unschedulablePods {
-					queue.Add(logger, pod)
+					queue.Add(ctx, pod)
 					poppedPod, err := queue.Pop(logger)
 					if err != nil {
 						t.Fatalf("Pop failed: %v", err)
@@ -230,7 +230,6 @@ func newDefaultQueueSort() fwk.LessFunc {
 }
 
 func TestUpdateAssignedPodInCache(t *testing.T) {
-	ttl := 10 * time.Second
 	nodeName := "node"
 
 	tests := []struct {
@@ -255,7 +254,7 @@ func TestUpdateAssignedPodInCache(t *testing.T) {
 			ctx, cancel := context.WithCancel(ctx)
 			defer cancel()
 			sched := &Scheduler{
-				Cache:           internalcache.New(ctx, ttl, nil),
+				Cache:           internalcache.New(ctx, nil, false),
 				SchedulingQueue: internalqueue.NewTestQueue(ctx, nil),
 				logger:          logger,
 			}
@@ -284,6 +283,8 @@ func withPodName(pod *v1.Pod, name string) *v1.Pod {
 }
 
 func TestPreCheckForNode(t *testing.T) {
+	logger, _ := ktesting.NewTestContext(t)
+
 	cpu4 := map[v1.ResourceName]string{v1.ResourceCPU: "4"}
 	cpu8 := map[v1.ResourceName]string{v1.ResourceCPU: "8"}
 	cpu16 := map[v1.ResourceName]string{v1.ResourceCPU: "16"}
@@ -421,7 +422,7 @@ func TestPreCheckForNode(t *testing.T) {
 
 			nodeInfo := framework.NewNodeInfo(tt.existingPods...)
 			nodeInfo.SetNode(tt.nodeFn())
-			preCheckFn := preCheckForNode(nodeInfo)
+			preCheckFn := preCheckForNode(logger, nodeInfo)
 
 			got := make([]bool, 0, len(tt.pods))
 			for _, pod := range tt.pods {
@@ -520,20 +521,20 @@ func TestAddAllEventHandlers(t *testing.T) {
 			enableDRADeviceTaints:     true,
 			enableDRADeviceTaintRules: true,
 			expectStaticInformers: map[reflect.Type]bool{
-				reflect.TypeOf(&v1.Pod{}):                           true,
-				reflect.TypeOf(&v1.Node{}):                          true,
-				reflect.TypeOf(&v1.Namespace{}):                     true,
-				reflect.TypeOf(&resourceapi.ResourceClaim{}):        true,
-				reflect.TypeOf(&resourceapi.ResourceSlice{}):        true,
-				reflect.TypeOf(&resourcealphaapi.DeviceTaintRule{}): true,
-				reflect.TypeOf(&resourceapi.DeviceClass{}):          true,
+				reflect.TypeOf(&v1.Pod{}):                          true,
+				reflect.TypeOf(&v1.Node{}):                         true,
+				reflect.TypeOf(&v1.Namespace{}):                    true,
+				reflect.TypeOf(&resourceapi.ResourceClaim{}):       true,
+				reflect.TypeOf(&resourceapi.ResourceSlice{}):       true,
+				reflect.TypeOf(&resourcebetaapi.DeviceTaintRule{}): true,
+				reflect.TypeOf(&resourceapi.DeviceClass{}):         true,
 			},
 			expectDynamicInformers: map[schema.GroupVersionResource]bool{},
 		},
 		{
-			name: "Workload events disabled",
+			name: "PodGroup events disabled",
 			gvkMap: map[fwk.EventResource]fwk.ActionType{
-				fwk.Workload: fwk.Add,
+				fwk.PodGroup: fwk.Add,
 			},
 			expectStaticInformers: map[reflect.Type]bool{
 				reflect.TypeOf(&v1.Pod{}):       true,
@@ -543,9 +544,9 @@ func TestAddAllEventHandlers(t *testing.T) {
 			expectDynamicInformers: map[schema.GroupVersionResource]bool{},
 		},
 		{
-			name: "Workload events enabled",
+			name: "PodGroup events enabled",
 			gvkMap: map[fwk.EventResource]fwk.ActionType{
-				fwk.Workload: fwk.Add,
+				fwk.PodGroup: fwk.Add,
 			},
 			enableDRA:             true,
 			enableGenericWorkload: true,
@@ -555,7 +556,7 @@ func TestAddAllEventHandlers(t *testing.T) {
 				reflect.TypeOf(&v1.Namespace{}):              true,
 				reflect.TypeOf(&resourceapi.ResourceClaim{}): true,
 				reflect.TypeOf(&resourceapi.ResourceSlice{}): true,
-				reflect.TypeOf(&schedulingapi.Workload{}):    true,
+				reflect.TypeOf(&schedulingapi.PodGroup{}):    true,
 			},
 			expectDynamicInformers: map[schema.GroupVersionResource]bool{},
 		},
@@ -657,7 +658,7 @@ func TestAddAllEventHandlers(t *testing.T) {
 					SliceInformer:          informerFactory.Resource().V1().ResourceSlices(),
 				}
 				if opts.EnableDeviceTaintRules {
-					opts.TaintInformer = informerFactory.Resource().V1alpha3().DeviceTaintRules()
+					opts.TaintInformer = informerFactory.Resource().V1beta2().DeviceTaintRules()
 					opts.ClassInformer = informerFactory.Resource().V1().DeviceClasses()
 
 				}
@@ -695,13 +696,16 @@ func TestAdmissionCheck(t *testing.T) {
 	nodenameError := AdmissionResult{Name: nodename.Name, Reason: nodename.ErrReason}
 	nodeportsError := AdmissionResult{Name: nodeports.Name, Reason: nodeports.ErrReason}
 	podOverheadError := AdmissionResult{InsufficientResource: &noderesources.InsufficientResource{ResourceName: v1.ResourceCPU, Reason: "Insufficient cpu", Requested: 2000, Used: 7000, Capacity: 8000}}
+	extendedResourceError := AdmissionResult{InsufficientResource: &noderesources.InsufficientResource{ResourceName: "foo.com/bar", Reason: "Insufficient foo.com/bar", Requested: 1, Unresolvable: true}}
 	cpu := map[v1.ResourceName]string{v1.ResourceCPU: "8"}
+	extendedResource := map[v1.ResourceName]string{"foo.com/bar": "1"}
 	tests := []struct {
-		name                 string
-		node                 *v1.Node
-		existingPods         []*v1.Pod
-		pod                  *v1.Pod
-		wantAdmissionResults [][]AdmissionResult
+		name                      string
+		node                      *v1.Node
+		existingPods              []*v1.Pod
+		pod                       *v1.Pod
+		wantAdmissionResults      [][]AdmissionResult
+		enableDRAExtendedResource bool
 	}{
 		{
 			name: "check nodeAffinity and nodeports, nodeAffinity need fail quickly if includeAllFailures is false",
@@ -730,9 +734,23 @@ func TestAdmissionCheck(t *testing.T) {
 			},
 			wantAdmissionResults: [][]AdmissionResult{{nodenameError, nodeportsError}, {nodenameError}},
 		},
+		{
+			name:                 "check extended resource handling when node Allocatable doesn't have the resource",
+			node:                 st.MakeNode().Name("fake-node").Obj(),
+			pod:                  st.MakePod().Name("pod1").Req(extendedResource).Obj(),
+			wantAdmissionResults: [][]AdmissionResult{{extendedResourceError}, {extendedResourceError}},
+		},
+		{
+			name:                      "check extended resource handling when node Allocatable doesn't have the resource and DRAExtendedResource is enabled",
+			node:                      st.MakeNode().Name("fake-node").Obj(),
+			pod:                       st.MakePod().Name("pod1").Req(extendedResource).Obj(),
+			wantAdmissionResults:      [][]AdmissionResult{{extendedResourceError}, {extendedResourceError}},
+			enableDRAExtendedResource: true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.DRAExtendedResource, tt.enableDRAExtendedResource)
 			nodeInfo := framework.NewNodeInfo(tt.existingPods...)
 			nodeInfo.SetNode(tt.node)
 
@@ -777,7 +795,7 @@ func TestAddPod(t *testing.T) {
 			defer cancel()
 
 			sched := &Scheduler{
-				Cache:           internalcache.New(ctx, 0, nil),
+				Cache:           internalcache.New(ctx, nil, false),
 				SchedulingQueue: internalqueue.NewTestQueue(ctx, nil),
 				logger:          logger,
 				Profiles: profile.Map{
@@ -912,7 +930,7 @@ func TestUpdatePod(t *testing.T) {
 				t.Fatalf("Failed to create framework: %v", err)
 			}
 			sched := &Scheduler{
-				Cache:           internalcache.New(ctx, 0, nil),
+				Cache:           internalcache.New(ctx, nil, false),
 				SchedulingQueue: internalqueue.NewTestQueue(ctx, nil),
 				logger:          logger,
 				Profiles: profile.Map{
@@ -1031,7 +1049,7 @@ func TestDeletePod(t *testing.T) {
 				t.Fatalf("Failed to create framework: %v", err)
 			}
 			sched := &Scheduler{
-				Cache:           internalcache.New(ctx, 0, nil),
+				Cache:           internalcache.New(ctx, nil, false),
 				SchedulingQueue: internalqueue.NewTestQueue(ctx, nil),
 				logger:          logger,
 				Profiles: profile.Map{

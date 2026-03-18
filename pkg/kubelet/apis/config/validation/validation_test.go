@@ -36,41 +36,43 @@ import (
 
 var (
 	successConfig = kubeletconfig.KubeletConfiguration{
-		CgroupsPerQOS:                   cgroupsPerQOS,
-		EnforceNodeAllocatable:          enforceNodeAllocatable,
-		SystemReservedCgroup:            "/system.slice",
-		KubeReservedCgroup:              "/kubelet.service",
-		PodLogsDir:                      "/logs",
-		SystemCgroups:                   "",
-		CgroupRoot:                      "",
-		EventBurst:                      10,
-		EventRecordQPS:                  5,
-		HealthzPort:                     10248,
-		ImageGCHighThresholdPercent:     85,
-		ImageGCLowThresholdPercent:      80,
-		IPTablesDropBit:                 15,
-		IPTablesMasqueradeBit:           14,
-		KubeAPIBurst:                    10,
-		KubeAPIQPS:                      5,
-		MaxOpenFiles:                    1000000,
-		MaxPods:                         110,
-		OOMScoreAdj:                     -999,
-		PodsPerCore:                     100,
-		Port:                            65535,
-		ReadOnlyPort:                    0,
-		RegistryBurst:                   10,
-		RegistryPullQPS:                 5,
-		MaxParallelImagePulls:           nil,
-		HairpinMode:                     kubeletconfig.PromiscuousBridge,
-		NodeLeaseDurationSeconds:        1,
-		CPUCFSQuotaPeriod:               metav1.Duration{Duration: 25 * time.Millisecond},
-		TopologyManagerScope:            kubeletconfig.PodTopologyManagerScope,
-		TopologyManagerPolicy:           kubeletconfig.SingleNumaNodeTopologyManagerPolicy,
-		ShutdownGracePeriod:             metav1.Duration{Duration: 30 * time.Second},
-		ShutdownGracePeriodCriticalPods: metav1.Duration{Duration: 10 * time.Second},
-		MemoryThrottlingFactor:          ptr.To(0.9),
+		CgroupsPerQOS:                          cgroupsPerQOS,
+		EnforceNodeAllocatable:                 enforceNodeAllocatable,
+		SystemReservedCgroup:                   "/system.slice",
+		KubeReservedCgroup:                     "/kubelet.service",
+		PodLogsDir:                             "/logs",
+		SystemCgroups:                          "",
+		CgroupRoot:                             "",
+		EventBurst:                             10,
+		EventRecordQPS:                         5,
+		HealthzPort:                            10248,
+		ImageGCHighThresholdPercent:            85,
+		ImageGCLowThresholdPercent:             80,
+		ImageMinimumGCAge:                      metav1.Duration{Duration: 2 * time.Minute},
+		ImagePullCredentialsVerificationPolicy: "NeverVerifyPreloadedImages",
+		IPTablesDropBit:                        15,
+		IPTablesMasqueradeBit:                  14,
+		KubeAPIBurst:                           10,
+		KubeAPIQPS:                             5,
+		MaxOpenFiles:                           1000000,
+		MaxPods:                                110,
+		OOMScoreAdj:                            -999,
+		PodsPerCore:                            100,
+		Port:                                   65535,
+		ReadOnlyPort:                           0,
+		RegistryBurst:                          10,
+		RegistryPullQPS:                        5,
+		MaxParallelImagePulls:                  nil,
+		HairpinMode:                            kubeletconfig.PromiscuousBridge,
+		NodeLeaseDurationSeconds:               1,
+		CPUCFSQuotaPeriod:                      metav1.Duration{Duration: 25 * time.Millisecond},
+		TopologyManagerScope:                   kubeletconfig.PodTopologyManagerScope,
+		TopologyManagerPolicy:                  kubeletconfig.SingleNumaNodeTopologyManagerPolicy,
+		ShutdownGracePeriod:                    metav1.Duration{Duration: 30 * time.Second},
+		ShutdownGracePeriodCriticalPods:        metav1.Duration{Duration: 10 * time.Second},
+		MemoryThrottlingFactor:                 ptr.To(0.9),
+		MemoryReservationPolicy:                kubeletconfig.NoneMemoryReservationPolicy,
 		FeatureGates: map[string]bool{
-			"CustomCPUCFSQuotaPeriod":    true,
 			"GracefulNodeShutdown":       true,
 			"MemoryQoS":                  true,
 			"KubeletCrashLoopBackOffMax": true,
@@ -163,7 +165,6 @@ func TestValidateKubeletConfiguration(t *testing.T) {
 	}, {
 		name: "invalid CPUCFSQuotaPeriod",
 		configure: func(conf *kubeletconfig.KubeletConfiguration) *kubeletconfig.KubeletConfiguration {
-			conf.FeatureGates = map[string]bool{"CustomCPUCFSQuotaPeriod": true}
 			conf.CPUCFSQuotaPeriod = metav1.Duration{Duration: 2 * time.Second}
 			return conf
 		},
@@ -415,7 +416,7 @@ func TestValidateKubeletConfiguration(t *testing.T) {
 	}, {
 		name: "CrashLoopBackOff.MaxContainerRestartPeriod just a little too high",
 		configure: func(conf *kubeletconfig.KubeletConfiguration) *kubeletconfig.KubeletConfiguration {
-			conf.FeatureGates = map[string]bool{"KubeletCrashLoopBackOffMax": true, "CustomCPUCFSQuotaPeriod": true}
+			conf.FeatureGates = map[string]bool{"KubeletCrashLoopBackOffMax": true}
 			conf.CrashLoopBackOff = kubeletconfig.CrashLoopBackOffConfig{
 				// 300.9 seconds
 				MaxContainerRestartPeriod: &metav1.Duration{Duration: 300900 * time.Millisecond},
@@ -427,7 +428,7 @@ func TestValidateKubeletConfiguration(t *testing.T) {
 		{
 			name: "CrashLoopBackOff.MaxContainerRestartPeriod just a little too low",
 			configure: func(conf *kubeletconfig.KubeletConfiguration) *kubeletconfig.KubeletConfiguration {
-				conf.FeatureGates = map[string]bool{"KubeletCrashLoopBackOffMax": true, "CustomCPUCFSQuotaPeriod": true}
+				conf.FeatureGates = map[string]bool{"KubeletCrashLoopBackOffMax": true}
 				conf.CrashLoopBackOff = kubeletconfig.CrashLoopBackOffConfig{
 					// 300.9 seconds
 					MaxContainerRestartPeriod: &metav1.Duration{Duration: 999 * time.Millisecond},
@@ -439,13 +440,13 @@ func TestValidateKubeletConfiguration(t *testing.T) {
 		{
 			name: "KubeletCrashLoopBackOffMax feature gate on, no crashLoopBackOff config, ok",
 			configure: func(conf *kubeletconfig.KubeletConfiguration) *kubeletconfig.KubeletConfiguration {
-				conf.FeatureGates = map[string]bool{"KubeletCrashLoopBackOffMax": true, "CustomCPUCFSQuotaPeriod": true}
+				conf.FeatureGates = map[string]bool{"KubeletCrashLoopBackOffMax": true}
 				return conf
 			},
 		}, {
 			name: "KubeletCrashLoopBackOffMax feature gate on, but no crashLoopBackOff.MaxContainerRestartPeriod config",
 			configure: func(conf *kubeletconfig.KubeletConfiguration) *kubeletconfig.KubeletConfiguration {
-				conf.FeatureGates = map[string]bool{"KubeletCrashLoopBackOffMax": true, "CustomCPUCFSQuotaPeriod": true}
+				conf.FeatureGates = map[string]bool{"KubeletCrashLoopBackOffMax": true}
 				conf.CrashLoopBackOff = kubeletconfig.CrashLoopBackOffConfig{}
 				return conf
 			},
@@ -563,6 +564,21 @@ func TestValidateKubeletConfiguration(t *testing.T) {
 				return conf
 			},
 			errMsg: "invalid configuration: memoryThrottlingFactor 1.1 must be greater than 0 and less than or equal to 1.0",
+		}, {
+			name: "MemoryReservationPolicy requires MemoryQoS",
+			configure: func(conf *kubeletconfig.KubeletConfiguration) *kubeletconfig.KubeletConfiguration {
+				conf.FeatureGates = map[string]bool{"MemoryQoS": false}
+				conf.MemoryReservationPolicy = kubeletconfig.HardReservationMemoryReservationPolicy
+				return conf
+			},
+			errMsg: "invalid configuration: memoryReservationPolicy \"HardReservation\" requires MemoryQoS feature gate to be enabled",
+		}, {
+			name: "invalid MemoryReservationPolicy",
+			configure: func(conf *kubeletconfig.KubeletConfiguration) *kubeletconfig.KubeletConfiguration {
+				conf.MemoryReservationPolicy = "invalid"
+				return conf
+			},
+			errMsg: "invalid configuration: option \"invalid\" specified for memoryReservationPolicy. Valid options are \"None\" or \"HardReservation\"",
 		}, {
 			name: "invalid Taint.TimeAdded",
 			configure: func(conf *kubeletconfig.KubeletConfiguration) *kubeletconfig.KubeletConfiguration {
@@ -717,7 +733,7 @@ func TestValidateKubeletConfiguration(t *testing.T) {
 				conf.ImagePullCredentialsVerificationPolicy = "invalid"
 				return conf
 			},
-			errMsg: `option "invalid" specified for imagePullCredentialsVerificationPolicy. Valid options are "NeverVerify", "NeverVerifyPreloadedImages", "NeverVerifyAllowlistedImages" or "AlwaysVerify"]`,
+			errMsg: `option "invalid" specified for imagePullCredentialsVerificationPolicy. Valid options are "NeverVerify", "NeverVerifyPreloadedImages", "NeverVerifyAllowlistedImages" or "AlwaysVerify"`,
 		}, {
 			name: "invalid PreloadedImagesVerificationAllowlist configuration - featuregate enabled",
 			configure: func(conf *kubeletconfig.KubeletConfiguration) *kubeletconfig.KubeletConfiguration {
@@ -726,7 +742,7 @@ func TestValidateKubeletConfiguration(t *testing.T) {
 				conf.PreloadedImagesVerificationAllowlist = []string{"test.test/repo"}
 				return conf
 			},
-			errMsg: "can't set `preloadedImagesVerificationAllowlist` if `imagePullCredentialsVertificationPolicy` is not \"NeverVerifyAllowlistedImages\"]",
+			errMsg: "can't set `preloadedImagesVerificationAllowlist` if `imagePullCredentialsVertificationPolicy` is not \"NeverVerifyAllowlistedImages\"",
 		}, {
 			name: "invalid PreloadedImagesVerificationAllowlist configuration - featuregate disabled",
 			configure: func(conf *kubeletconfig.KubeletConfiguration) *kubeletconfig.KubeletConfiguration {
@@ -750,6 +766,20 @@ func TestValidateKubeletConfiguration(t *testing.T) {
 				return conf
 			},
 			errMsg: "unrecognized feature gate: invalid",
+		}, {
+			name: "invalid configuration: invalid ImageMinimumGCAge",
+			configure: func(conf *kubeletconfig.KubeletConfiguration) *kubeletconfig.KubeletConfiguration {
+				conf.ImageMinimumGCAge = metav1.Duration{Duration: -1}
+				return conf
+			},
+			errMsg: "invalid configuration: imageMinimumGCAge -1ns must not be negative",
+		}, {
+			name: "valid ImageMinimumGCAge set to default 1ns",
+			configure: func(conf *kubeletconfig.KubeletConfiguration) *kubeletconfig.KubeletConfiguration {
+				// Verify that values other than the default are accepted.
+				conf.ImageMinimumGCAge = metav1.Duration{Duration: 1 * time.Nanosecond}
+				return conf
+			},
 		},
 	}
 

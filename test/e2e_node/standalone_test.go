@@ -28,6 +28,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/onsi/ginkgo/v2"
+	"github.com/onsi/gomega"
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -43,9 +45,6 @@ import (
 	testutils "k8s.io/kubernetes/test/utils"
 	imageutils "k8s.io/kubernetes/test/utils/image"
 	admissionapi "k8s.io/pod-security-admission/api"
-
-	"github.com/onsi/ginkgo/v2"
-	"github.com/onsi/gomega"
 )
 
 var _ = SIGDescribe(feature.StandaloneMode, framework.WithFeatureGate(features.EnvFiles), func() {
@@ -333,8 +332,185 @@ var _ = SIGDescribe(feature.StandaloneMode, func() {
 				return fmt.Errorf("pod (%v/%v) still exists", ns, staticPodName)
 			}).Should(gomega.Succeed())
 		})
+
+		f.Context("when the static pod has init container", f.WithSerial(), func() {
+			f.It("should be ready after init container is removed and kubelet restarts", func(ctx context.Context) {
+				ginkgo.By("create static pod")
+				staticPod := &v1.Pod{
+					TypeMeta: metav1.TypeMeta{
+						Kind:       "Pod",
+						APIVersion: "v1",
+					},
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "static",
+						Namespace: f.Namespace.Name,
+					},
+					Spec: v1.PodSpec{
+						Containers: []v1.Container{
+							{
+								Name:  "main",
+								Image: imageutils.GetE2EImage(imageutils.Pause),
+							},
+						},
+						InitContainers: []v1.Container{
+							{
+								Name:    "init",
+								Image:   imageutils.GetE2EImage(imageutils.BusyBox),
+								Command: []string{"ls"},
+							},
+						},
+					},
+				}
+				staticPodName = staticPod.Name
+				podPath = kubeletCfg.StaticPodPath
+				ns = staticPod.Namespace
+				err := scheduleStaticPod(podPath, staticPod.Name, ns, staticPod)
+				framework.ExpectNoError(err)
+
+				var initCtrID string
+				var startTime *metav1.Time
+				ginkgo.By("wait for the mirror pod to be updated")
+				gomega.Eventually(ctx, func(g gomega.Gomega) {
+					pod, err := getPodFromStandaloneKubelet(ctx, staticPod.Namespace, staticPod.Name)
+					g.Expect(err).Should(gomega.Succeed())
+					g.Expect(pod.Status.InitContainerStatuses).To(gomega.HaveLen(1))
+					cstatus := pod.Status.InitContainerStatuses[0]
+					// Wait until the init container is terminated.
+					g.Expect(cstatus.State.Terminated).NotTo(gomega.BeNil())
+					g.Expect(cstatus.State.Terminated.ContainerID).NotTo(gomega.BeEmpty())
+					initCtrID = cstatus.ContainerID
+					startTime = pod.Status.StartTime
+				}, 2*time.Minute, 5*time.Second).Should(gomega.Succeed())
+
+				ginkgo.By("remove init container")
+				removeInitContainer(ctx, initCtrID)
+
+				ginkgo.By("restart kubelet")
+				restartKubelet(ctx, true)
+				gomega.Eventually(ctx, func() bool {
+					return kubeletHealthCheck(kubeletHealthCheckURL)
+				}, f.Timeouts.PodStart, f.Timeouts.Poll).Should(gomega.BeTrueBecause("kubelet should be started"))
+
+				ginkgo.By("wait for the mirror pod to be updated")
+				gomega.Eventually(ctx, func(g gomega.Gomega) {
+					pod, err := getPodFromStandaloneKubelet(ctx, staticPod.Namespace, staticPod.Name)
+					g.Expect(pod.Status.StartTime).NotTo(gomega.Equal(startTime))
+					g.Expect(err).Should(gomega.Succeed())
+					g.Expect(pod.Status.InitContainerStatuses).To(gomega.HaveLen(1))
+					cstatus := pod.Status.InitContainerStatuses[0]
+					// Init container should be completed.
+					g.Expect(cstatus.State.Terminated).NotTo(gomega.BeNil())
+					g.Expect(cstatus.State.Terminated.Reason).To(gomega.Equal("Completed"))
+					g.Expect(cstatus.State.Terminated.ExitCode).To(gomega.BeZero())
+				}, 2*time.Minute, 5*time.Second).Should(gomega.Succeed())
+			})
+		})
 	})
 })
+
+var _ = SIGDescribe("Pod Extended (RestartAllContainers)",
+	feature.StandaloneMode,
+	framework.WithFeatureGate(features.ContainerRestartRules),
+	framework.WithFeatureGate(features.RestartAllContainersOnContainerExits),
+	func() {
+		f := framework.NewDefaultFramework("static-pod")
+		f.NamespacePodSecurityLevel = admissionapi.LevelBaseline
+		ginkgo.It("should restart all containers on regular container exit", func(ctx context.Context) {
+			ns := f.Namespace.Name
+			staticPodName := "static-pod-" + string(uuid.NewUUID())
+			podPath := kubeletCfg.StaticPodPath
+			var (
+				containerRestartPolicyAlways = v1.ContainerRestartPolicyAlways
+				containerRestartPolicyNever  = v1.ContainerRestartPolicyNever
+			)
+			restartAllContainersRules := []v1.ContainerRestartRule{
+				{
+					Action: v1.ContainerRestartRuleActionRestartAllContainers,
+					ExitCodes: &v1.ContainerRestartRuleOnExitCodes{
+						Operator: v1.ContainerRestartRuleOnExitCodesOpIn,
+						Values:   []int32{42},
+					},
+				},
+			}
+			pod := &v1.Pod{
+				TypeMeta: metav1.TypeMeta{
+					Kind:       "Pod",
+					APIVersion: "v1",
+				},
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      staticPodName,
+					Namespace: ns,
+				},
+				Spec: v1.PodSpec{
+					RestartPolicy: v1.RestartPolicyNever,
+					InitContainers: []v1.Container{
+						{
+							Name:    "init",
+							Image:   imageutils.GetE2EImage(imageutils.BusyBox),
+							Command: []string{"/bin/sh", "-c", "exit 0"},
+						},
+						{
+							Name:          "sidecar",
+							Image:         imageutils.GetE2EImage(imageutils.BusyBox),
+							Command:       []string{"/bin/sh", "-c", "sleep 10000"},
+							RestartPolicy: &containerRestartPolicyAlways,
+						},
+					},
+					Containers: []v1.Container{
+						{
+							Name:               "source-container",
+							Image:              imageutils.GetE2EImage(imageutils.BusyBox),
+							Command:            []string{"/bin/sh", "-c", "sleep 60; exit 42"},
+							RestartPolicy:      &containerRestartPolicyNever,
+							RestartPolicyRules: restartAllContainersRules,
+						},
+						{
+							Name:    "regular",
+							Image:   imageutils.GetE2EImage(imageutils.BusyBox),
+							Command: []string{"/bin/sh", "-c", "sleep 10000"},
+						},
+					},
+				},
+			}
+
+			err := scheduleStaticPod(podPath, staticPodName, ns, pod)
+			framework.ExpectNoError(err)
+
+			gomega.Eventually(ctx, func(ctx context.Context) error {
+				pod, err := getPodFromStandaloneKubelet(ctx, ns, staticPodName)
+				if err != nil {
+					return fmt.Errorf("error getting pod(%v/%v) from standalone kubelet: %w", ns, staticPodName, err)
+				}
+
+				isReady, err := testutils.PodRunningReady(pod)
+				if err != nil {
+					return fmt.Errorf("error checking if pod (%v/%v) is running ready: %w", ns, staticPodName, err)
+				}
+				if !isReady {
+					return fmt.Errorf("pod (%v/%v) is not running", ns, staticPodName)
+				}
+				return nil
+			}, f.Timeouts.PodStart, f.Timeouts.Poll).Should(gomega.Succeed())
+
+			gomega.Eventually(ctx, func(ctx context.Context) error {
+				pod, err := getPodFromStandaloneKubelet(ctx, ns, staticPodName)
+				if err != nil {
+					return fmt.Errorf("error getting pod(%v/%v) from standalone kubelet: %w", ns, staticPodName, err)
+				}
+				for _, c := range pod.Status.InitContainerStatuses {
+					if c.RestartCount == 0 {
+						return fmt.Errorf("init container %v has not restarted", c.Name)
+					}
+				}
+				for _, c := range pod.Status.ContainerStatuses {
+					if c.RestartCount == 0 {
+						return fmt.Errorf("container %v has not restarted", c.Name)
+					}
+				}
+				return nil
+			}, 10*time.Minute, f.Timeouts.Poll).Should(gomega.Succeed())
+		})
+	})
 
 func createBasicStaticPodSpec(name, namespace string) *v1.Pod {
 	podSpec := &v1.Pod{
@@ -430,7 +606,6 @@ func getPodFromStandaloneKubelet(ctx context.Context, podNamespace string, podNa
 
 	for _, p := range pods.Items {
 		// Static pods has a node name suffix so comparing as substring
-		p := p
 		if strings.Contains(p.Name, podName) && strings.Contains(p.Namespace, podNamespace) {
 			return &p, nil
 		}

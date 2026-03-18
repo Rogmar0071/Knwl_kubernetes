@@ -732,6 +732,20 @@ func (d *Helper) Stop() {
 // called, then the kubelet plugin does not manage any ResourceSlice
 // objects.
 //
+// Note that the order of slices in the provided resources
+// is significant: ResourceSlices start with a name prefix based on
+// their index, and the allocator uses this order to prioritize allocation
+// (first-fit). Also, upgrading to this naming from an older
+// version using random names without the index at the beginning will
+// cause existing slices to be recreated.
+// The name prefix follows the scheme:
+// [index encoded as base16 string]-[driver name]-[owner name (if not nil)]-
+// See [resourceslice.Pool.Slices] for more details.
+//
+// Pools are sorted first so that pools with devices which have binding
+// conditions are tried last, then by name. So the name can also be used to
+// indicate preference when a driver publishes more than one pool.
+//
 // PublishResources does not block, so it might still take a while
 // after it returns before all information is actually written
 // to the API server.
@@ -813,6 +827,13 @@ func (d *Helper) RegistrationStatus() *registerapi.RegistrationStatus {
 // To restore normal behavior, call SetGetInfoError(nil).
 func (d *Helper) SetGetInfoError(err error) {
 	d.registrar.setGetInfoError(err)
+}
+
+// SetNotifyRegistrationStatusError configures the registration server
+// to make NotifyRegistrationStatus calls return the specified error.
+// To restore normal behavior, call SetNotifyRegistrationStatusError(nil).
+func (d *Helper) SetNotifyRegistrationStatusError(err error) {
+	d.registrar.setNotifyRegistrationStatusError(err)
 }
 
 // serializeGRPCIfEnabled locks a mutex if serialization is enabled.
