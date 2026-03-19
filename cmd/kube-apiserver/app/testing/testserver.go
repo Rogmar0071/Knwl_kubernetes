@@ -60,6 +60,7 @@ import (
 	"k8s.io/component-base/featuregate"
 	featuregatetesting "k8s.io/component-base/featuregate/testing"
 	logsapi "k8s.io/component-base/logs/api/v1"
+	metricstestutil "k8s.io/component-base/metrics/testutil"
 	zpagesfeatures "k8s.io/component-base/zpages/features"
 	"k8s.io/klog/v2"
 	"k8s.io/kube-aggregator/pkg/apiserver"
@@ -522,8 +523,33 @@ func StartTestServer(t ktesting.TB, instanceOptions *TestServerInstanceOptions, 
 	result.ClientConfig.Burst = 10000
 	result.ServerOpts = s
 	result.TearDownFn = func() {
-		tearDown()
-		etcdClient.Close()
+		defer tearDown()
+		defer etcdClient.Close()
+
+		if !instanceOptions.SkipHealthzCheck {
+			body, err := client.Discovery().RESTClient().Get().AbsPath("metrics").DoRaw(context.TODO())
+			if err != nil {
+				t.Errorf("failed to scrape metrics: %v", err)
+			} else {
+				metrics := metricstestutil.NewMetrics()
+				if err := metricstestutil.ParseMetrics(string(body), &metrics); err != nil {
+					t.Errorf("failed to parse metrics: %v", err)
+				} else {
+					for _, metricName := range []string{
+						"apiserver_validation_declarative_validation_mismatch_total",
+						"apiserver_validation_declarative_validation_panic_total",
+					} {
+						if samples, ok := metrics[metricName]; ok {
+							for _, sample := range samples {
+								if sample.Value != 0 {
+									t.Errorf("invariant violated: metric %s has non-zero value %v", metricName, sample.Value)
+								}
+							}
+						}
+					}
+				}
+			}
+		}
 	}
 	result.EtcdClient = etcdClient
 	result.EtcdStoragePrefix = storageConfig.Prefix
