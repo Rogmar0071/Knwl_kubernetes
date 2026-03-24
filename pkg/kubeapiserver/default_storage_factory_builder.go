@@ -34,6 +34,7 @@ import (
 	"k8s.io/kubernetes/pkg/apis/extensions"
 	"k8s.io/kubernetes/pkg/apis/networking"
 	"k8s.io/kubernetes/pkg/apis/policy"
+	"k8s.io/kubernetes/pkg/apis/resource"
 )
 
 // SpecialDefaultResourcePrefixes are prefixes compiled into Kubernetes.
@@ -72,6 +73,10 @@ func NewStorageFactoryConfigEffectiveVersion(effectiveVersion basecompatibility.
 		// - alpha→beta: stores as beta immediately (alpha has no compat guarantee)
 		// - alpha→alpha: stores as latest alpha (alpha has no compat guarantee)
 		// - new resources: stores as the best version at the emulation version
+		//
+		// Override when an alpha→beta promotion needs to keep storing as
+		// the old alpha version for one release to preserve n-1 rollback safety.
+		resource.Resource("devicetaintrules").WithVersion("v1alpha3"),
 	}
 	return &StorageFactoryConfig{
 		Serializer:                legacyscheme.Codecs,
