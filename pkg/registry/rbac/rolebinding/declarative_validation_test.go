@@ -151,6 +151,31 @@ func testDeclarativeValidateUpdateForDeclarative(t *testing.T, apiVersion string
 				}, "field is immutable").WithOrigin("immutable").MarkAlpha(),
 			},
 		},
+		"roleRef set from unset - invalid": {
+			oldObj: func() rbac.RoleBinding {
+				obj := mkValidRoleBinding()
+				obj.RoleRef = rbac.RoleRef{}
+				return obj
+			}(),
+			updateObj: mkValidRoleBinding(),
+			expectedErrs: field.ErrorList{
+				field.Invalid(field.NewPath("roleRef"), rbac.RoleRef{}, "field is immutable").WithOrigin("immutable").MarkAlpha(),
+			},
+		},
+		"roleRef unset from set - invalid": {
+			updateObj: func() rbac.RoleBinding {
+				obj := mkValidRoleBinding()
+				obj.RoleRef = rbac.RoleRef{}
+				return obj
+			}(),
+			oldObj: mkValidRoleBinding(),
+			expectedErrs: field.ErrorList{
+				field.Invalid(field.NewPath("roleRef"), rbac.RoleRef{}, "field is immutable").WithOrigin("immutable").MarkAlpha(),
+				field.Required(field.NewPath("roleRef", "name"), "name is required").MarkShortCircuitedInDV(),
+				field.NotSupported(field.NewPath("roleRef", "kind"), "", []string{}).MarkFromImperative(),
+				field.NotSupported(field.NewPath("roleRef", "apiGroup"), "", []string{}).MarkFromImperative(),
+			},
+		},
 	}
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
