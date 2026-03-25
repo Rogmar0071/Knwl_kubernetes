@@ -551,7 +551,7 @@ func (e *Error) MarkAlpha() *Error {
 	return e
 }
 
-// MarkShortCircuitedInDV marks that this error is not returned by declarative validations, because DV returns before running this validation. Handwritten validations still return it.
+// MarkShortCircuitedInDV marks that this error is not returned by declarative validations, because DV returns before running the current validation. Handwritten validations still return it.
 func (e *Error) MarkShortCircuitedInDV() *Error {
 	e.ShortCircuitedInDV = true
 	return e
@@ -592,7 +592,7 @@ func (list ErrorList) MarkFromImperative() ErrorList {
 }
 
 // MarkShortCircuit marks the error as a short-circuit error.
-// This indicates that this error prevents further validation of the current field's children.
+// This indicates that this error prevents further validation of the current field and its children.
 func (e *Error) MarkShortCircuit() *Error {
 	e.ShortCircuit = true
 	return e

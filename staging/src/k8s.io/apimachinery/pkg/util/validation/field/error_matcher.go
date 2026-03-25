@@ -148,51 +148,51 @@ func (m ErrorMatcher) Render(e *Error) string {
 
 	if m.matchType {
 		comma()
-		buf.WriteString(fmt.Sprintf("Type=%q", e.Type))
+		fmt.Fprintf(&buf, "Type=%q", e.Type)
 	}
 	if m.matchField {
 		comma()
 		if normalized := m.normalizePath(e.Field); normalized != e.Field {
-			buf.WriteString(fmt.Sprintf("Field=%q (aka %q)", normalized, e.Field))
+			fmt.Fprintf(&buf, "Field=%q (aka %q)", normalized, e.Field)
 		} else {
-			buf.WriteString(fmt.Sprintf("Field=%q", e.Field))
+			fmt.Fprintf(&buf, "Field=%q", e.Field)
 		}
 	}
 	if m.matchValue {
 		comma()
 		if s, ok := e.BadValue.(string); ok {
-			buf.WriteString(fmt.Sprintf("Value=%q", s))
+			fmt.Fprintf(&buf, "Value=%q", s)
 		} else {
 			rv := reflect.ValueOf(e.BadValue)
 			if rv.Kind() == reflect.Pointer && !rv.IsNil() {
 				rv = rv.Elem()
 			}
 			if rv.IsValid() && rv.CanInterface() {
-				buf.WriteString(fmt.Sprintf("Value=%v", rv.Interface()))
+				fmt.Fprintf(&buf, "Value=%v", rv.Interface())
 			} else {
-				buf.WriteString(fmt.Sprintf("Value=%v", e.BadValue))
+				fmt.Fprintf(&buf, "Value=%v", e.BadValue)
 			}
 		}
 	}
 	if m.matchOrigin || m.requireOriginWhenInvalid && e.Type == ErrorTypeInvalid {
 		comma()
-		buf.WriteString(fmt.Sprintf("Origin=%q", e.Origin))
+		fmt.Fprintf(&buf, "Origin=%q", e.Origin)
 	}
 	if m.matchDetail != nil {
 		comma()
-		buf.WriteString(fmt.Sprintf("Detail=%q", e.Detail))
+		fmt.Fprintf(&buf, "Detail=%q", e.Detail)
 	}
 	if m.matchValidationStabilityLevel {
 		comma()
-		buf.WriteString(fmt.Sprintf("ValidationStabilityLevel=%s", e.ValidationStabilityLevel))
+		fmt.Fprintf(&buf, "ValidationStabilityLevel=%s", e.ValidationStabilityLevel)
 	}
 	if m.matchSource {
 		comma()
-		buf.WriteString(fmt.Sprintf("FromImperative=%t", e.FromImperative))
+		fmt.Fprintf(&buf, "FromImperative=%t", e.FromImperative)
 	}
 	if m.matchShortCircuit {
 		comma()
-		buf.WriteString(fmt.Sprintf("ShortCircuit=%t", e.ShortCircuit))
+		fmt.Fprintf(&buf, "ShortCircuit=%t", e.ShortCircuit)
 	}
 	return "{" + buf.String() + "}"
 }
@@ -277,8 +277,7 @@ func (m ErrorMatcher) BySource() ErrorMatcher {
 	return m
 }
 
-// MatchAncestorShortCircuit returns a derived ErrorMatcher which also matches by short circuiting.
-// It matches if the "got" error short-circuited at an ancestor of the "want" error's field path.
+// MatchAncestorShortCircuit returns a derived ErrorMatcher which also matches when the "got" error short-circuited at an ancestor of the "want" error's field path.
 func (m ErrorMatcher) MatchAncestorShortCircuit() ErrorMatcher {
 	m.matchAncestorShortCircuit = true
 	return m
