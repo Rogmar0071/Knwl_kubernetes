@@ -451,7 +451,6 @@ type KubeletConfiguration struct {
 	// EnableSystemLogHandler has to be enabled in addition for this feature to work.
 	// Enabling this feature has security implications. The recommendation is to enable it on a need basis for debugging
 	// purposes and disabling otherwise.
-	// +featureGate=NodeLogQuery
 	// +optional
 	EnableSystemLogQuery bool
 	// ShutdownGracePeriod specifies the total duration that the node should delay the shutdown and total grace period for pod termination during a node shutdown.
@@ -506,8 +505,8 @@ type KubeletConfiguration struct {
 	// MemoryReservationPolicy controls how the kubelet applies cgroup v2 memory protection.
 	// "None" (default): The kubelet does not set memory.min for containers and pods,
 	// ensuring no hard memory is locked by the kernel.
-	// "HardReservation": The kubelet sets the cgroup v2 memory.min value based on pod and container memory requests.
-	// This ensures the requested memory is never reclaimed by the kernel, but may trigger an OOM if the reservation cannot be satisfied.
+	// "TieredReservation": The kubelet sets cgroup v2 memory.min for Guaranteed pods and memory.low for Burstable pods based on memory requests.
+	// Guaranteed memory is never reclaimed by the kernel; Burstable memory is preferentially retained but may be reclaimed under extreme pressure.
 	// See https://kep.k8s.io/2570 for more details.
 	// Default: None
 	// +featureGate=MemoryQoS
@@ -869,8 +868,9 @@ const (
 	// NoneMemoryReservationPolicy disables memory.min protection for containers and pods.
 	// This is the default to maintain node stability by preventing "locked" memory.
 	NoneMemoryReservationPolicy MemoryReservationPolicy = "None"
-	// HardReservationMemoryReservationPolicy enables memory.min for containers and pods.
-	HardReservationMemoryReservationPolicy MemoryReservationPolicy = "HardReservation"
+	// TieredReservationMemoryReservationPolicy enables tiered memory protection:
+	// memory.min for Guaranteed pods, memory.low for Burstable pods.
+	TieredReservationMemoryReservationPolicy MemoryReservationPolicy = "TieredReservation"
 )
 
 // ImagePullIntent is a record of the kubelet attempting to pull an image.
