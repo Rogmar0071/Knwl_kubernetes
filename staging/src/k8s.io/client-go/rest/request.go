@@ -671,6 +671,7 @@ func (r *Request) tryThrottleWithInfo(ctx context.Context, retryInfo string) err
 	now := time.Now()
 
 	err := r.rateLimiter.Wait(ctx)
+	// Don't wrap context errors as caller initiated ctx cancellations is not a rate limiter error.
 	if err != nil && ctx.Err() == nil {
 		err = fmt.Errorf("client rate limiter Wait returned an error: %w", err)
 	}
