@@ -591,13 +591,6 @@ func (list ErrorList) MarkFromImperative() ErrorList {
 	return list
 }
 
-// MarkShortCircuit marks the error as a short-circuit error.
-// This indicates that this error prevents further validation of the current field and its children.
-func (e *Error) MarkShortCircuit() *Error {
-	e.ShortCircuit = true
-	return e
-}
-
 // MarkShortCircuit marks the errors as short-circuit errors.
 func (list ErrorList) MarkShortCircuit() ErrorList {
 	for _, err := range list {
