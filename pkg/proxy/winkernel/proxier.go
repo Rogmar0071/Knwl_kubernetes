@@ -1160,13 +1160,14 @@ func (proxier *Proxier) requiresUpdateLoadbalancer(lbHnsID string, endpointCount
 
 // handleUpdateLoadbalancerFailure will handle the error returned by updatePolicy. If the error is due to unsupported feature,
 // then it will set the supportedFeatures.ModifyLoadbalancer to false. return true means skip the iteration.
-func (proxier *Proxier) handleUpdateLoadbalancerFailure(err error, hnsID, svcIP string, endpointCount int) (skipIteration bool) {
+func (proxier *Proxier) handleUpdateLoadbalancerFailure(err error, hnsID, svcIP string, lbType loadBalancerType endpointCount int) (skipIteration bool) {
 	if err != nil {
+		metrics.WinKernelLBUpdateFailure.WithLabelValues(string(proxier.ipFamily), string(lbType), string(classifyLBError(err))).Inc()
 		if hcn.IsNotImplemented(err) {
-			klog.Warning("Update loadbalancer policies is not implemented.", "hnsID", hnsID, "svcIP", svcIP, "endpointCount", endpointCount)
+			klog.Warning("Update loadbalancer policies is not implemented.", "hnsID", hnsID, "svcIP", svcIP, "lbType", lbType, "endpointCount", endpointCount)
 			proxier.supportedFeatures.ModifyLoadbalancer = false
 		} else {
-			klog.ErrorS(err, "Update loadbalancer policy failed", "hnsID", hnsID, "svcIP", svcIP, "endpointCount", endpointCount)
+			klog.ErrorS(err, "Update loadbalancer policy failed", "hnsID", hnsID, "svcIP", svcIP, "lbType", lbType, "endpointCount", endpointCount)
 			skipIteration = true
 		}
 	}
@@ -1505,8 +1506,7 @@ func (proxier *Proxier) syncProxyRules() (retryError error) {
 				uint16(svcInfo.Port()),
 				queriedLoadBalancers,
 			)
-			if skipIteration := proxier.handleUpdateLoadbalancerFailure(err, svcInfo.hnsID, svcInfo.ClusterIP().String(), len(clusterIPEndpoints)); skipIteration {
-				metrics.WinKernelLBUpdateFailure.WithLabelValues(ipFamilyStr, string(lbTypeClusterIP), string(classifyLBError(err))).Inc()
+			if skipIteration := proxier.handleUpdateLoadbalancerFailure(err, svcInfo.hnsID, svcInfo.ClusterIP().String(), lbTypeClusterIP, len(clusterIPEndpoints)); skipIteration {
 				continue
 			}
 		}
@@ -1562,8 +1562,7 @@ func (proxier *Proxier) syncProxyRules() (retryError error) {
 					uint16(svcInfo.NodePort()),
 					queriedLoadBalancers,
 				)
-				if skipIteration := proxier.handleUpdateLoadbalancerFailure(err, svcInfo.nodePorthnsID, sourceVip, len(nodePortEndpoints)); skipIteration {
-					metrics.WinKernelLBUpdateFailure.WithLabelValues(ipFamilyStr, string(lbTypeNodePort), string(classifyLBError(err))).Inc()
+				if skipIteration := proxier.handleUpdateLoadbalancerFailure(err, svcInfo.nodePorthnsID, sourceVip, lbTypeNodePort, len(nodePortEndpoints)); skipIteration {
 					continue
 				}
 			}
@@ -1619,8 +1618,7 @@ func (proxier *Proxier) syncProxyRules() (retryError error) {
 					uint16(svcInfo.Port()),
 					queriedLoadBalancers,
 				)
-				if skipIteration := proxier.handleUpdateLoadbalancerFailure(err, externalIP.hnsID, externalIP.ip, len(externalIPEndpoints)); skipIteration {
-					metrics.WinKernelLBUpdateFailure.WithLabelValues(ipFamilyStr, string(lbTypeExternalIP), string(classifyLBError(err))).Inc()
+				if skipIteration := proxier.handleUpdateLoadbalancerFailure(err, externalIP.hnsID, externalIP.ip, lbTypeExternalIP, len(externalIPEndpoints)); skipIteration {
 					continue
 				}
 			}
@@ -1674,8 +1672,7 @@ func (proxier *Proxier) syncProxyRules() (retryError error) {
 					uint16(svcInfo.Port()),
 					queriedLoadBalancers,
 				)
-				if skipIteration := proxier.handleUpdateLoadbalancerFailure(err, lbIngressIP.hnsID, lbIngressIP.ip, len(lbIngressEndpoints)); skipIteration {
-					metrics.WinKernelLBUpdateFailure.WithLabelValues(ipFamilyStr, string(lbTypeIngressIP), string(classifyLBError(err))).Inc()
+				if skipIteration := proxier.handleUpdateLoadbalancerFailure(err, lbIngressIP.hnsID, lbIngressIP.ip, lbTypeIngressIP, len(lbIngressEndpoints)); skipIteration {
 					continue
 				}
 			}
@@ -1727,7 +1724,7 @@ func (proxier *Proxier) syncProxyRules() (retryError error) {
 						uint16(nodeport),
 						queriedLoadBalancers,
 					)
-					if skipIteration := proxier.handleUpdateLoadbalancerFailure(err, lbIngressIP.healthCheckHnsID, lbIngressIP.ip, 1); skipIteration {
+					if skipIteration := proxier.handleUpdateLoadbalancerFailure(err, lbIngressIP.healthCheckHnsID, lbIngressIP.ip, lbTypeHealthCheck, len(gwEndpoints)); skipIteration {
 						continue
 					}
 				}
