@@ -51,7 +51,7 @@ func RegisterValidations(scheme *runtime.Scheme) error {
 	// type StatefulSet
 	scheme.AddValidationFunc((*appsv1beta2.StatefulSet)(nil), func(ctx context.Context, op operation.Operation, obj, oldObj interface{}) field.ErrorList {
 		switch op.Request.SubresourcePath() {
-		case "/":
+		case "/", "/scale":
 			return Validate_StatefulSet(ctx, op, nil /* fldPath */, obj.(*appsv1beta2.StatefulSet), safe.Cast[*appsv1beta2.StatefulSet](oldObj))
 		}
 		return field.ErrorList{field.InternalError(nil, fmt.Errorf("no validation found for %T, subresource: %v", obj, op.Request.SubresourcePath()))}
