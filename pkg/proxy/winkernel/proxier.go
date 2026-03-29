@@ -1160,7 +1160,7 @@ func (proxier *Proxier) requiresUpdateLoadbalancer(lbHnsID string, endpointCount
 
 // handleUpdateLoadbalancerFailure will handle the error returned by updatePolicy. If the error is due to unsupported feature,
 // then it will set the supportedFeatures.ModifyLoadbalancer to false. return true means skip the iteration.
-func (proxier *Proxier) handleUpdateLoadbalancerFailure(err error, hnsID, svcIP string, lbType loadBalancerType endpointCount int) (skipIteration bool) {
+func (proxier *Proxier) handleUpdateLoadbalancerFailure(err error, hnsID, svcIP string, lbType loadBalancerType, endpointCount int) (skipIteration bool) {
 	if err != nil {
 		metrics.WinKernelLBUpdateFailure.WithLabelValues(string(proxier.ipFamily), string(lbType), string(classifyLBError(err))).Inc()
 		if hcn.IsNotImplemented(err) {
