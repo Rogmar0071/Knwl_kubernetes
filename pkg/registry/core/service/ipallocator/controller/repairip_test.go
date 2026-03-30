@@ -164,7 +164,7 @@ func TestRepairServiceIP(t *testing.T) {
 			testTime:    testTimeNow,
 			expectedIPs: []string{"10.0.1.1"},
 			actions:     [][]string{{"create", "ipaddresses"}},
-			events:      []string{"Warning ClusterIPNotAllocated Cluster IP [IPv4]: 10.0.1.1 is not allocated; repairing"},
+			events:      []string{"Warning ClusterIPNotAllocated ClusterIPAllocation Cluster IP [IPv4]: 10.0.1.1 is not allocated; repairing"},
 		},
 		{
 			name: "create IPAddresses dual stack",
@@ -178,8 +178,8 @@ func TestRepairServiceIP(t *testing.T) {
 			expectedIPs: []string{"10.0.1.1", "2001:db8::10"},
 			actions:     [][]string{{"create", "ipaddresses"}, {"create", "ipaddresses"}},
 			events: []string{
-				"Warning ClusterIPNotAllocated Cluster IP [IPv4]: 10.0.1.1 is not allocated; repairing",
-				"Warning ClusterIPNotAllocated Cluster IP [IPv6]: 2001:db8::10 is not allocated; repairing",
+				"Warning ClusterIPNotAllocated ClusterIPAllocation Cluster IP [IPv4]: 10.0.1.1 is not allocated; repairing",
+				"Warning ClusterIPNotAllocated ClusterIPAllocation Cluster IP [IPv6]: 2001:db8::10 is not allocated; repairing",
 			},
 		},
 		{
@@ -194,7 +194,7 @@ func TestRepairServiceIP(t *testing.T) {
 			testTime:    testTimeNow,
 			expectedIPs: []string{"192.168.1.1"},
 			actions:     [][]string{{"create", "ipaddresses"}},
-			events:      []string{"Warning ClusterIPNotAllocated Cluster IP [IPv4]: 192.168.1.1 is not allocated; repairing"},
+			events:      []string{"Warning ClusterIPNotAllocated ClusterIPAllocation Cluster IP [IPv4]: 192.168.1.1 is not allocated; repairing"},
 		},
 		{
 			name: "reconcile IPAddress single stack wrong reference",
@@ -210,7 +210,7 @@ func TestRepairServiceIP(t *testing.T) {
 			testTime:    testTimeNow,
 			expectedIPs: []string{"10.0.1.1"},
 			actions:     [][]string{{"delete", "ipaddresses"}, {"create", "ipaddresses"}},
-			events:      []string{"Warning ClusterIPNotAllocated the ClusterIP [IPv4]: 10.0.1.1 for Service bar/test-svc has a wrong reference; repairing"},
+			events:      []string{"Warning ClusterIPNotAllocated ClusterIPAllocation the ClusterIP [IPv4]: 10.0.1.1 for Service bar/test-svc has a wrong reference; repairing"},
 		},
 		{
 			name: "reconcile IPAddresses dual stack",
@@ -227,8 +227,8 @@ func TestRepairServiceIP(t *testing.T) {
 			expectedIPs: []string{"10.0.1.1", "2001:db8::10"},
 			actions:     [][]string{{"delete", "ipaddresses"}, {"create", "ipaddresses"}, {"delete", "ipaddresses"}, {"create", "ipaddresses"}},
 			events: []string{
-				"Warning ClusterIPNotAllocated the ClusterIP [IPv4]: 10.0.1.1 for Service bar/test-svc has a wrong reference; repairing",
-				"Warning ClusterIPNotAllocated the ClusterIP [IPv6]: 2001:db8::10 for Service bar/test-svc has a wrong reference; repairing",
+				"Warning ClusterIPNotAllocated ClusterIPAllocation the ClusterIP [IPv4]: 10.0.1.1 for Service bar/test-svc has a wrong reference; repairing",
+				"Warning ClusterIPNotAllocated ClusterIPAllocation the ClusterIP [IPv6]: 2001:db8::10 for Service bar/test-svc has a wrong reference; repairing",
 			},
 		},
 		{
@@ -246,7 +246,7 @@ func TestRepairServiceIP(t *testing.T) {
 			testTime:    testTimeNow,
 			expectedIPs: []string{"2001:db8::10"},
 			actions:     [][]string{},
-			events:      []string{"Warning ClusterIPOutOfRange Cluster IP [IPv4]: 192.168.1.1 is not within any configured Service CIDR; please recreate service"},
+			events:      []string{"Warning ClusterIPOutOfRange ClusterIPAllocation Cluster IP [IPv4]: 192.168.1.1 is not within any configured Service CIDR; please recreate service"},
 		},
 		{
 			name: "one IP orphan within grace period",
@@ -269,7 +269,7 @@ func TestRepairServiceIP(t *testing.T) {
 			// this simulates grace period that prevents ip address cleanup is over.
 			testTime: testTimeNow.Add(70 * time.Second),
 			actions:  [][]string{{"delete", "ipaddresses"}},
-			events:   []string{"Warning IPAddressNotAllocated IPAddress: 10.0.1.1 for Service bar/test-svc appears to have leaked: cleaning up"},
+			events:   []string{"Warning IPAddressNotAllocated IPAddressAllocation IPAddress: 10.0.1.1 for Service bar/test-svc appears to have leaked: cleaning up"},
 		},
 		{
 			name: "one IP out of range matching the network address",
@@ -285,7 +285,7 @@ func TestRepairServiceIP(t *testing.T) {
 			testTime:    testTimeNow,
 			expectedIPs: []string{"10.0.0.0"},
 			actions:     [][]string{},
-			events:      []string{"Warning ClusterIPOutOfRange Cluster IP [IPv4]: 10.0.0.0 is not within any configured Service CIDR; please recreate service"},
+			events:      []string{"Warning ClusterIPOutOfRange ClusterIPAllocation Cluster IP [IPv4]: 10.0.0.0 is not within any configured Service CIDR; please recreate service"},
 		},
 		{
 			name: "one IP out of range matching the broadcast address",
@@ -301,7 +301,7 @@ func TestRepairServiceIP(t *testing.T) {
 			testTime:    testTimeNow,
 			expectedIPs: []string{"10.0.255.255"},
 			actions:     [][]string{},
-			events:      []string{"Warning ClusterIPOutOfRange Cluster IP [IPv4]: 10.0.255.255 is not within any configured Service CIDR; please recreate service"},
+			events:      []string{"Warning ClusterIPOutOfRange ClusterIPAllocation Cluster IP [IPv4]: 10.0.255.255 is not within any configured Service CIDR; please recreate service"},
 		},
 		{
 			name: "one IPv6 out of range matching the subnet address",
@@ -317,7 +317,7 @@ func TestRepairServiceIP(t *testing.T) {
 			testTime:    testTimeNow,
 			expectedIPs: []string{"2001:db8::"},
 			actions:     [][]string{},
-			events:      []string{"Warning ClusterIPOutOfRange Cluster IP [IPv6]: 2001:db8:: is not within any configured Service CIDR; please recreate service"},
+			events:      []string{"Warning ClusterIPOutOfRange ClusterIPAllocation Cluster IP [IPv6]: 2001:db8:: is not within any configured Service CIDR; please recreate service"},
 		},
 		{
 			name: "one IPv6 matching the broadcast address",
@@ -355,7 +355,7 @@ func TestRepairServiceIP(t *testing.T) {
 			},
 			testTime: testTimeNow.Add(90 * time.Second),
 			actions:  [][]string{{"delete", "ipaddresses"}},
-			events:   []string{"Warning IPAddressNotAllocated IPAddress: 10.0.255.255 for Service bar/test-svc appears to have leaked: cleaning up"},
+			events:   []string{"Warning IPAddressNotAllocated IPAddressAllocation IPAddress: 10.0.255.255 for Service bar/test-svc appears to have leaked: cleaning up"},
 		},
 		{
 			name: "Two IPAddresses referencing the same service",
@@ -371,7 +371,7 @@ func TestRepairServiceIP(t *testing.T) {
 			},
 			testTime: testTimeNow,
 			actions:  [][]string{{"delete", "ipaddresses"}},
-			events:   []string{"Warning IPAddressWrongReference IPAddress: 10.0.1.2 for Service bar/test-svc has a wrong reference; cleaning up"},
+			events:   []string{"Warning IPAddressWrongReference IPAddressAllocation IPAddress: 10.0.1.2 for Service bar/test-svc has a wrong reference; cleaning up"},
 		},
 		{
 			name: "Two IPAddresses referencing the same service when service create is called again and ip address is in grace period",
@@ -405,7 +405,7 @@ func TestRepairServiceIP(t *testing.T) {
 			// update the test time, ensuring 5 seconds have passed after creation of the second IPAddress Object
 			testTime: testTimeNow.Add(10 * time.Second),
 			actions:  [][]string{{"delete", "ipaddresses"}},
-			events:   []string{"Warning IPAddressWrongReference IPAddress: 10.0.1.2 for Service bar/test-svc has a wrong reference; cleaning up"},
+			events:   []string{"Warning IPAddressWrongReference IPAddressAllocation IPAddress: 10.0.1.2 for Service bar/test-svc has a wrong reference; cleaning up"},
 		},
 		{
 			name: "Two Services with same ClusterIP",
@@ -420,7 +420,7 @@ func TestRepairServiceIP(t *testing.T) {
 				newServiceCIDR("kubernetes", serviceCIDRv4, serviceCIDRv6),
 			},
 			testTime: testTimeNow,
-			events:   []string{"Warning ClusterIPAlreadyAllocated Cluster IP [IPv4]:10.0.1.1 was assigned to multiple services; please recreate service"},
+			events:   []string{"Warning ClusterIPAlreadyAllocated ClusterIPAllocation Cluster IP [IPv4]:10.0.1.1 was assigned to multiple services; please recreate service"},
 		},
 	}
 
