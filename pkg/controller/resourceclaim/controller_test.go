@@ -50,7 +50,6 @@ import (
 	resourceclaimmetrics "k8s.io/kubernetes/pkg/controller/resourceclaim/metrics"
 	"k8s.io/kubernetes/pkg/features"
 	"k8s.io/kubernetes/test/utils/ktesting"
-	"k8s.io/utils/ptr"
 )
 
 var (
@@ -1367,7 +1366,7 @@ func TestGetAdminAccessMetricLabel(t *testing.T) {
 						Requests: []resourceapi.DeviceRequest{
 							{
 								Exactly: &resourceapi.ExactDeviceRequest{
-									AdminAccess: ptr.To(false),
+									AdminAccess: new(false),
 								},
 							},
 						},
@@ -1384,7 +1383,7 @@ func TestGetAdminAccessMetricLabel(t *testing.T) {
 						Requests: []resourceapi.DeviceRequest{
 							{
 								Exactly: &resourceapi.ExactDeviceRequest{
-									AdminAccess: ptr.To(true),
+									AdminAccess: new(true),
 								},
 							},
 						},
@@ -1416,12 +1415,12 @@ func TestGetAdminAccessMetricLabel(t *testing.T) {
 						Requests: []resourceapi.DeviceRequest{
 							{
 								Exactly: &resourceapi.ExactDeviceRequest{
-									AdminAccess: ptr.To(false),
+									AdminAccess: new(false),
 								},
 							},
 							{
 								Exactly: &resourceapi.ExactDeviceRequest{
-									AdminAccess: ptr.To(true),
+									AdminAccess: new(true),
 								},
 							},
 						},
@@ -1443,7 +1442,7 @@ func TestGetAdminAccessMetricLabel(t *testing.T) {
 							},
 							{
 								Exactly: &resourceapi.ExactDeviceRequest{
-									AdminAccess: ptr.To(false),
+									AdminAccess: new(false),
 								},
 							},
 						},
