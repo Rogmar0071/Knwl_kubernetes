@@ -46,7 +46,10 @@ import (
 	example "k8s.io/apiserver/pkg/apis/example"
 	"k8s.io/apiserver/pkg/endpoints/request"
 	endpointstesting "k8s.io/apiserver/pkg/endpoints/testing"
+	"k8s.io/apiserver/pkg/features"
 	"k8s.io/apiserver/pkg/registry/rest"
+	utilfeature "k8s.io/apiserver/pkg/util/feature"
+	featuregatetesting "k8s.io/component-base/featuregate/testing"
 )
 
 // watchJSON defines the expected JSON wire equivalent of watch.Event
@@ -814,4 +817,159 @@ func BenchmarkWatchCachingObjectProtobuf(b *testing.B) {
 	items := benchmarkItems(b)
 
 	runWatchHTTPBenchmark(b, wrapCachingObject(items), "application/vnd.kubernetes.protobuf")
+}
+
+// addManagedFields adds realistic managedFields entries to example.Pod objects.
+// A typical pod in production has 2-4 managers (kubectl, kube-controller-manager,
+// kube-scheduler, kubelet) each with a FieldsV1 blob.
+func addManagedFields(items []example.Pod) {
+	fieldsData := []byte(`{
+		"f:metadata": {
+			"f:labels": {
+				"f:app": {}
+			}
+		},
+		"f:spec": {
+			"f:containers": {
+				"k:{\"name\":\"nginx\"}": {
+					".": {},
+					"f:image": {},
+					"f:ports": {
+						".": {},
+						"k:{\"containerPort\":80,\"protocol\":\"TCP\"}": {
+							".": {},
+							"f:containerPort": {},
+							"f:protocol": {}
+						}
+					},
+					"f:resources": {},
+					"f:terminationMessagePath": {},
+					"f:terminationMessagePolicy": {}
+				}
+			},
+			"f:dnsPolicy": {},
+			"f:restartPolicy": {},
+			"f:schedulerName": {},
+			"f:securityContext": {},
+			"f:terminationGracePeriodSeconds": {}
+		}
+	}`)
+	statusFieldsData := []byte(`{
+		"f:status": {
+			"f:conditions": {
+				"k:{\"type\":\"ContainersReady\"}": {
+					".": {},
+					"f:lastProbeTime": {},
+					"f:lastTransitionTime": {},
+					"f:status": {},
+					"f:type": {}
+				},
+				"k:{\"type\":\"Initialized\"}": {
+					".": {},
+					"f:lastProbeTime": {},
+					"f:lastTransitionTime": {},
+					"f:status": {},
+					"f:type": {}
+				},
+				"k:{\"type\":\"Ready\"}": {
+					".": {},
+					"f:lastProbeTime": {},
+					"f:lastTransitionTime": {},
+					"f:status": {},
+					"f:type": {}
+				}
+			},
+			"f:containerStatuses": {},
+			"f:hostIP": {},
+			"f:phase": {},
+			"f:podIP": {},
+			"f:podIPs": {
+				".": {},
+				"k:{\"ip\":\"10.0.0.1\"}": {
+					".": {},
+					"f:ip": {}
+				}
+			},
+			"f:startTime": {}
+		}
+	}`)
+	now := metav1.Now()
+	for i := range items {
+		items[i].ManagedFields = []metav1.ManagedFieldsEntry{
+			{
+				Manager:    "kubectl-client-side-apply",
+				Operation:  metav1.ManagedFieldsOperationUpdate,
+				APIVersion: "v1",
+				Time:       &now,
+				FieldsType: "FieldsV1",
+				FieldsV1:   &metav1.FieldsV1{Raw: fieldsData},
+			},
+			{
+				Manager:    "kube-controller-manager",
+				Operation:  metav1.ManagedFieldsOperationUpdate,
+				APIVersion: "v1",
+				Time:       &now,
+				FieldsType: "FieldsV1",
+				FieldsV1:   &metav1.FieldsV1{Raw: fieldsData},
+			},
+			{
+				Manager:    "kube-scheduler",
+				Operation:  metav1.ManagedFieldsOperationUpdate,
+				APIVersion: "v1",
+				Time:       &now,
+				FieldsType: "FieldsV1",
+				FieldsV1:   &metav1.FieldsV1{Raw: fieldsData},
+			},
+			{
+				Manager:    "kubelet",
+				Operation:  metav1.ManagedFieldsOperationUpdate,
+				APIVersion: "v1",
+				Time:       &now,
+				FieldsType: "FieldsV1",
+				FieldsV1:   &metav1.FieldsV1{Raw: statusFieldsData},
+			},
+		}
+	}
+}
+
+// BenchmarkWatchHTTPWithManagedFields measures the baseline cost of serving a
+// watch with objects that have realistic managedFields.
+func BenchmarkWatchHTTPWithManagedFields(b *testing.B) {
+	items := benchmarkItems(b)
+	addManagedFields(items)
+	for i := range items {
+		items[i].Namespace = fmt.Sprintf("namespace-%d", i)
+		items[i].Name = fmt.Sprintf("pod-%d", i)
+	}
+	runWatchHTTPBenchmark(b, toObjectSlice(items), "")
+}
+
+// BenchmarkWatchHTTPExcludeManagedFields measures the cost of serving a watch
+// when the client opts out of managedFields via Accept header.
+func BenchmarkWatchHTTPExcludeManagedFields(b *testing.B) {
+	featuregatetesting.SetFeatureGateDuringTest(b, utilfeature.DefaultFeatureGate, features.WatchManagedFieldsOptOut, true)
+	items := benchmarkItems(b)
+	addManagedFields(items)
+	for i := range items {
+		items[i].Namespace = fmt.Sprintf("namespace-%d", i)
+		items[i].Name = fmt.Sprintf("pod-%d", i)
+	}
+	runWatchHTTPBenchmark(b, toObjectSlice(items), "application/json;drop=metadata.managedFields")
+}
+
+// BenchmarkWatchCachingObjectWithManagedFields measures the baseline cost with
+// caching objects (simulating the WatchCache path) and managedFields.
+func BenchmarkWatchCachingObjectWithManagedFields(b *testing.B) {
+	items := benchmarkItems(b)
+	addManagedFields(items)
+	runWatchHTTPBenchmark(b, wrapCachingObject(items), "")
+}
+
+// BenchmarkWatchCachingObjectExcludeManagedFields measures the cost with
+// caching objects when the client opts out of managedFields.
+func BenchmarkWatchCachingObjectExcludeManagedFields(b *testing.B) {
+	featuregatetesting.SetFeatureGateDuringTest(b, utilfeature.DefaultFeatureGate, features.WatchManagedFieldsOptOut, true)
+	items := benchmarkItems(b)
+	addManagedFields(items)
+	runWatchHTTPBenchmark(b, wrapCachingObject(items), "application/json;drop=metadata.managedFields")
 }
