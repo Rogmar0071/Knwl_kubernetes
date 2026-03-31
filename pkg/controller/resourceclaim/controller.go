@@ -1606,10 +1606,18 @@ func (ec *Controller) syncClaim(ctx context.Context, namespace, name string) err
 }
 
 func (ec *Controller) getPodGroup(pod *v1.Pod) (*schedulingapi.PodGroup, error) {
-	if !ec.features.WorkloadResourceClaims ||
-		pod.Spec.SchedulingGroup == nil ||
+	if pod.Spec.SchedulingGroup == nil ||
 		pod.Spec.SchedulingGroup.PodGroupName == nil {
+		// Pod is not a member of a PodGroup.
 		return nil, nil
+	}
+	if !ec.features.WorkloadResourceClaims {
+		// When a grouped Pod makes resource claims, the controller only knows
+		// whether those claims should be made on behalf of the Pod or its
+		// PodGroup when this feature is enabled. The controller should not
+		// create any ResourceClaims or add reservations to existing
+		// ResourceClaims if it doesn't have the full picture.
+		return nil, fmt.Errorf("unable to determine target for resource claims by Pod in PodGroup %s: %s feature is disabled", *pod.Spec.SchedulingGroup.PodGroupName, features.DRAWorkloadResourceClaims)
 	}
 	return ec.podGroupLister.PodGroups(pod.Namespace).Get(*pod.Spec.SchedulingGroup.PodGroupName)
 }

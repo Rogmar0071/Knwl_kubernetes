@@ -63,6 +63,7 @@ var (
 
 	otherTestPod = makePod(testPodName+"-II", testNamespace, testPodUID+"-II")
 
+	testPodGroup                     = makePodGroup(testPodGroupName, testNamespace, testPodGroupUID)
 	testPodGroupWithResource         = makePodGroup(testPodGroupName, testNamespace, testPodGroupUID, *makePodGroupResourceClaim(podResourceClaimName, templateName))
 	testPodGroupWithResourceInStatus = func() *schedulingapi.PodGroup {
 		podGroup := testPodGroupWithResource.DeepCopy()
@@ -203,6 +204,29 @@ func testSyncHandler(tCtx ktesting.TContext) {
 			expectedMetrics: expectedMetrics{0, 1, 0, 0},
 		},
 		{
+			name:                "create for Pod in PodGroup",
+			featureCombinations: workloadResourceClaimsEnabled,
+			pods:                []*v1.Pod{podInPodGroup(testPodWithResource, testPodName, testPodGroupName)},
+			podGroups:           []*schedulingapi.PodGroup{testPodGroup},
+			templates:           []*resourceapi.ResourceClaimTemplate{template},
+			key:                 podKey(testPodWithResource),
+			expectedClaims:      []resourceapi.ResourceClaim{*templatedTestClaim},
+			expectedStatuses: map[string][]v1.PodResourceClaimStatus{
+				testPodWithResource.Name: {
+					{Name: testPodWithResource.Spec.ResourceClaims[0].Name, ResourceClaimName: &templatedTestClaim.Name},
+				},
+			},
+			expectedMetrics: expectedMetrics{1, 0, 0, 0},
+		},
+		{
+			name:                "Skip create for Pod when PodGroup does not exist",
+			featureCombinations: workloadResourceClaimsEnabled,
+			pods:                []*v1.Pod{podInPodGroup(testPodWithResource, testPodName, testPodGroupName)},
+			templates:           []*resourceapi.ResourceClaimTemplate{template},
+			key:                 podKey(testPodWithResource),
+			expectedError:       `podgroup.scheduling.k8s.io "test-podgroup" not found`,
+		},
+		{
 			name:                "create for PodGroup",
 			featureCombinations: workloadResourceClaimsEnabled,
 			podGroups:           []*schedulingapi.PodGroup{testPodGroupWithResource},
@@ -253,20 +277,26 @@ func testSyncHandler(tCtx ktesting.TContext) {
 			expectedMetrics: expectedMetrics{0, 0, 0, 0},
 		},
 		{
-			name:                "create ResourceClaim for Pod with PodGroup claim when feature is disabled",
+			name:                "skip create ResourceClaim for Pod with PodGroup claim when feature is disabled",
 			featureCombinations: workloadResourceClaimsDisabled,
 			pods:                []*v1.Pod{testPodWithPodGroupResource},
 			podGroups:           []*schedulingapi.PodGroup{testPodGroupWithResource},
 			claims:              []*resourceapi.ResourceClaim{templatedTestPodGroupClaim},
 			templates:           []*resourceapi.ResourceClaimTemplate{template},
 			key:                 podKey(testPodWithPodGroupResource),
-			expectedClaims:      []resourceapi.ResourceClaim{*templatedTestPodGroupClaim, *templatedTestClaim},
-			expectedStatuses: map[string][]v1.PodResourceClaimStatus{
-				testPodWithPodGroupResource.Name: {
-					{Name: testPodWithPodGroupResource.Spec.ResourceClaims[0].Name, ResourceClaimName: &templatedTestClaim.Name},
-				},
-			},
-			expectedMetrics: expectedMetrics{1, 0, 0, 0},
+			expectedError:       "DRAWorkloadResourceClaims feature is disabled",
+			expectedClaims:      []resourceapi.ResourceClaim{*templatedTestPodGroupClaim},
+		},
+		{
+			name:                "skip create ResourceClaim for grouped Pod with claim when feature is disabled",
+			featureCombinations: workloadResourceClaimsDisabled,
+			pods:                []*v1.Pod{podInPodGroup(testPodWithResource, testPodName, testPodGroupName)},
+			podGroups:           []*schedulingapi.PodGroup{testPodGroup},
+			claims:              []*resourceapi.ResourceClaim{templatedTestClaim},
+			templates:           []*resourceapi.ResourceClaimTemplate{template},
+			key:                 podKey(testPodWithResource),
+			expectedError:       "DRAWorkloadResourceClaims feature is disabled",
+			expectedClaims:      []resourceapi.ResourceClaim{*templatedTestClaim},
 		},
 		{
 			name: "nop",
@@ -501,7 +531,7 @@ func testSyncHandler(tCtx ktesting.TContext) {
 			pods:            []*v1.Pod{testPodWithResource},
 			templates:       []*resourceapi.ResourceClaimTemplate{template},
 			key:             podKey(testPodWithResource),
-			expectedMetrics: expectedMetrics{1, 0, 1, 0},
+			expectedMetrics: expectedMetrics{0, 0, 1, 0},
 			expectedError:   "create ResourceClaim : Operation cannot be fulfilled on resourceclaims.resource.k8s.io \"fake name\": fake conflict",
 		},
 		{
@@ -510,7 +540,7 @@ func testSyncHandler(tCtx ktesting.TContext) {
 			podGroups:           []*schedulingapi.PodGroup{testPodGroupWithResource},
 			templates:           []*resourceapi.ResourceClaimTemplate{template},
 			key:                 podGroupKey(testPodGroupWithResource),
-			expectedMetrics:     expectedMetrics{1, 0, 1, 0},
+			expectedMetrics:     expectedMetrics{0, 0, 1, 0},
 			expectedError:       "create ResourceClaim : Operation cannot be fulfilled on resourceclaims.resource.k8s.io \"fake name\": fake conflict",
 		},
 		{
@@ -691,7 +721,8 @@ func testSyncHandler(tCtx ktesting.TContext) {
 			key:                 podKey(testPodWithPodGroupAndNodeName),
 			templates:           []*resourceapi.ResourceClaimTemplate{template},
 			claims:              []*resourceapi.ResourceClaim{templatedTestClaimAllocated},
-			expectedClaims:      []resourceapi.ResourceClaim{*templatedTestClaimReserved},
+			expectedError:       "DRAWorkloadResourceClaims feature is disabled",
+			expectedClaims:      []resourceapi.ResourceClaim{*templatedTestClaimAllocated},
 			expectedStatuses: map[string][]v1.PodResourceClaimStatus{
 				testPodWithPodGroupAndNodeName.Name: {
 					{Name: testPodWithPodGroupAndNodeName.Spec.ResourceClaims[0].Name, ResourceClaimName: &templatedTestClaim.Name},
@@ -792,13 +823,12 @@ func testSyncHandler(tCtx ktesting.TContext) {
 			}
 
 			err = ec.syncHandler(tCtx, tc.key)
-			if err != nil {
-				assert.ErrorContains(tCtx, err, tc.expectedError, "the error message should have contained the expected error message")
-				return
-			}
 			if tc.expectedError != "" {
-				tCtx.Fatalf("expected error, got none")
+				assert.ErrorContains(tCtx, err, tc.expectedError, "the error message should have contained the expected error message")
+			} else if err != nil {
+				tCtx.Errorf("unexpected sync handler error: %v", err)
 			}
+			// keep going to check other side effects
 
 			claims, err := fakeKubeClient.ResourceV1().ResourceClaims("").List(tCtx, metav1.ListOptions{})
 			if err != nil {
