@@ -490,8 +490,9 @@ func buildQueueingHintMap(ctx context.Context, es []framework.EnqueueExtensions)
 			}
 
 			queueingHintMap[event.Event] = append(queueingHintMap[event.Event], &internalqueue.QueueingHintFunction{
-				PluginName:     e.Name(),
-				QueueingHintFn: fn,
+				PluginName:        e.Name(),
+				QueueingHintFn:    fn,
+				PreQueueingHintFn: event.PreQueueingHintFn,
 			})
 		}
 		if registerNodeAdded && !registerNodeTaintUpdated {
