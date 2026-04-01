@@ -18,6 +18,7 @@ package state
 
 import (
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/klog/v2"
@@ -27,7 +28,12 @@ import (
 type PodResourceInfo struct {
 	// ContainerResources maps container names to their respective ResourceRequirements.
 	ContainerResources map[string]v1.ResourceRequirements
-	PodLevelResources  *v1.ResourceRequirements
+
+	// PodLevelResources represents resource requirements that apply to the entire pod, if any.
+	PodLevelResources *v1.ResourceRequirements
+
+	// EmptyDirVolumeLimits maps emptyDir volume names to their respective resource limits, if any.
+	EmptyDirVolumeLimits map[string]*resource.Quantity
 }
 
 // PodResourceInfoMap maps pod UIDs to their corresponding PodResourceInfo,
@@ -44,6 +50,13 @@ func (pr PodResourceInfoMap) Clone() PodResourceInfoMap {
 		}
 		for containerName, containerInfo := range podInfo.ContainerResources {
 			prCopy[podUID].ContainerResources[containerName] = *containerInfo.DeepCopy()
+		}
+		if podInfo.EmptyDirVolumeLimits != nil {
+			prCopy[podUID].EmptyDirVolumeLimits = make(map[string]*resource.Quantity)
+			for volumeName, volumeLimit := range podInfo.EmptyDirVolumeLimits {
+				vl := volumeLimit.DeepCopy()
+				prCopy[podUID].EmptyDirVolumeLimits[volumeName] = vl
+			}
 		}
 	}
 	return prCopy
