@@ -21,6 +21,7 @@ import (
 
 	authenticationv1 "k8s.io/api/authentication/v1"
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
 	clientset "k8s.io/client-go/kubernetes"
 	storagelisters "k8s.io/client-go/listers/storage/v1"
@@ -126,4 +127,8 @@ func (c *Controller) GetSubpather() subpath.Interface {
 
 func (c *Controller) CSIDriverLister() storagelisters.CSIDriverLister {
 	return c.csiDriverLister
+}
+
+func (c *Controller) GetAllocatedSizeLimit(volName string) (*resource.Quantity, error) {
+	return nil, nil
 }

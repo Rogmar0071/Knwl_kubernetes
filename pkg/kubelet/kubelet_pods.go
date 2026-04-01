@@ -2288,7 +2288,8 @@ func (kl *Kubelet) convertToAPIContainerStatuses(ctx context.Context, pod *v1.Po
 			ContainerID: cid,
 		}
 		if oldStatus != nil {
-			status.VolumeMounts = oldStatus.VolumeMounts // immutable
+			status.VolumeMounts = oldStatus.VolumeMounts
+
 			if utilfeature.DefaultFeatureGate.Enabled(features.RestartAllContainersOnContainerExits) {
 				if oldStatus.RestartCount > status.RestartCount {
 					status.RestartCount = oldStatus.RestartCount
@@ -2339,6 +2340,43 @@ func (kl *Kubelet) convertToAPIContainerStatuses(ctx context.Context, pod *v1.Po
 					status.VolumeMounts[i].VolumeStatus.Image = &v1.ImageVolumeStatus{}
 				}
 				status.VolumeMounts[i].VolumeStatus.Image.ImageRef = imageRef
+			}
+		}
+
+		// 1. Create a map of existing VolumeMountStatuses by Name for O(1) lookup
+		existingStatusMap := make(map[string]int)
+		for i, m := range status.VolumeMounts {
+			existingStatusMap[m.Name] = i
+		}
+
+		for _, volume := range pod.Spec.Volumes {
+			klog.Infoln("processing volume", "volumeName", volume.Name)
+			// Only process memory-backed emptyDirs with a size limit
+			if volume.EmptyDir == nil || volume.EmptyDir.Medium != v1.StorageMediumMemory || volume.EmptyDir.SizeLimit == nil {
+				continue
+			}
+
+			if idx, found := existingStatusMap[volume.Name]; found {
+				klog.Infoln("processing volume; case 1", "volumeName", volume.Name)
+				// CASE: Status exists -> Update it
+				// Ensure VolumeStatus is initialized to avoid nil panics
+				if status.VolumeMounts[idx].VolumeStatus == nil {
+					status.VolumeMounts[idx].VolumeStatus = &v1.VolumeStatus{}
+				}
+				cp := volume.EmptyDir.SizeLimit.DeepCopy()
+				status.VolumeMounts[idx].VolumeStatus.AllocatedSizeLimit = &cp
+			} else {
+				klog.Infoln("processing volume; case 2", "volumeName", volume.Name)
+				// CASE: Status missing -> Add it
+				newMountStatus := v1.VolumeMountStatus{
+					Name: volume.Name,
+					VolumeStatus: &v1.VolumeStatus{
+						AllocatedSizeLimit: volume.EmptyDir.SizeLimit,
+					},
+				}
+				status.VolumeMounts = append(status.VolumeMounts, newMountStatus)
+				// Update map in case the same volume name appears twice (though rare in Spec)
+				existingStatusMap[volume.Name] = len(status.VolumeMounts) - 1
 			}
 		}
 

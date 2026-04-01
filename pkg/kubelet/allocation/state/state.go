@@ -52,11 +52,14 @@ func (pr PodResourceInfoMap) Clone() PodResourceInfoMap {
 			prCopy[podUID].ContainerResources[containerName] = *containerInfo.DeepCopy()
 		}
 		if podInfo.EmptyDirVolumeLimits != nil {
-			prCopy[podUID].EmptyDirVolumeLimits = make(map[string]*resource.Quantity)
+			volumeLimitsMap := make(map[string]*resource.Quantity)
 			for volumeName, volumeLimit := range podInfo.EmptyDirVolumeLimits {
 				vl := volumeLimit.DeepCopy()
-				prCopy[podUID].EmptyDirVolumeLimits[volumeName] = vl
+				volumeLimitsMap[volumeName] = &vl
 			}
+			podResourceInfo := prCopy[podUID]
+			podResourceInfo.EmptyDirVolumeLimits = volumeLimitsMap
+			prCopy[podUID] = podResourceInfo
 		}
 	}
 	return prCopy

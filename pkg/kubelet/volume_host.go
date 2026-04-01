@@ -20,12 +20,14 @@ import (
 	"context"
 	"fmt"
 	"runtime"
+	"strings"
 
 	"k8s.io/klog/v2"
 	"k8s.io/mount-utils"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
@@ -296,4 +298,41 @@ func (kvh *kubeletVolumeHost) GetNodeName() types.NodeName {
 
 func (kvh *kubeletVolumeHost) GetEventRecorder() record.EventRecorder {
 	return kvh.kubelet.recorder
+}
+
+func (kvh *kubeletVolumeHost) GetAllocatedSizeLimit(volumeName string) (*resource.Quantity, error) {
+	if !strings.HasPrefix(volumeName, "kubernetes.io/empty-dir") {
+		return nil, nil
+	}
+
+	// 1. In the Volume Manager, 'volumeName' is the UniqueName
+	// (e.g., "kubernetes.io/empty-dir/ae73.../my-vol")
+	// We can extract the Pod UID directly from this string.
+	klog.Infoln("kubelet volume host name", volumeName)
+	parts := strings.Split(volumeName, "/")
+	if len(parts) < 3 {
+		// Log for your own debugging, but DO NOT return an error.
+		klog.Infof("Skipping volume resize check, name not in expected format: %v", volumeName)
+		return nil, nil
+	}
+	klog.Infoln("kubelet volume host parts", parts)
+	podUID := types.UID(parts[2])
+	shortVolName := parts[3]
+
+	// 2. Now we have the UID and short name, we proceed as before
+	pod, ok := kvh.kubelet.podManager.GetPodByUID(podUID)
+	if !ok {
+		return nil, fmt.Errorf("pod %s not found", podUID)
+	}
+
+	// 3. Hydrate and find the limit
+	allocatedPod, _ := kvh.kubelet.allocationManager.UpdatePodFromAllocation(pod)
+	for _, vol := range allocatedPod.Spec.Volumes {
+		klog.Infoln("kubelet volume host vol name", vol.Name)
+		if vol.Name == shortVolName && vol.EmptyDir != nil {
+			return vol.EmptyDir.SizeLimit, nil
+		}
+	}
+
+	return nil, nil
 }

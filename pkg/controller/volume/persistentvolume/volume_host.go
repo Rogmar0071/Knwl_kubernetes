@@ -24,6 +24,7 @@ import (
 
 	authenticationv1 "k8s.io/api/authentication/v1"
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
 	clientset "k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/record"
@@ -123,4 +124,8 @@ func (ctrl *PersistentVolumeController) GetEventRecorder() record.EventRecorder 
 func (ctrl *PersistentVolumeController) GetSubpather() subpath.Interface {
 	// No volume plugin needs Subpaths in PV controller.
 	return nil
+}
+
+func (ctrl *PersistentVolumeController) GetAllocatedSizeLimit(volName string) (*resource.Quantity, error) {
+	return nil, nil
 }
