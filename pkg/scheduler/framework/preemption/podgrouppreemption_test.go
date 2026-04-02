@@ -31,6 +31,7 @@ import (
 	schedulinglisters "k8s.io/client-go/listers/scheduling/v1alpha2"
 	"k8s.io/klog/v2/ktesting"
 	fwk "k8s.io/kube-scheduler/framework"
+	internalcache "k8s.io/kubernetes/pkg/scheduler/backend/cache"
 	"k8s.io/kubernetes/pkg/scheduler/framework"
 	st "k8s.io/kubernetes/pkg/scheduler/testing"
 )
@@ -583,10 +584,26 @@ func TestPodGroupEvaluator_SelectVictimsOnDomain(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, ctx := ktesting.NewTestContext(t)
+			logger, ctx := ktesting.NewTestContext(t)
 			nodes := make([]*v1.Node, len(tt.nodeNames))
 			for i, nodeName := range tt.nodeNames {
 				nodes[i] = st.MakeNode().Name(nodeName).Obj()
+			}
+
+			snapshot := internalcache.NewSnapshot(tt.initPods, nodes)
+			cache := internalcache.New(ctx, nil, true)
+
+			for _, n := range nodes {
+				cache.AddNode(logger, n)
+			}
+
+			for _, p := range tt.initPods {
+				if p.Spec.SchedulingGroup != nil && p.Spec.SchedulingGroup.PodGroupName != nil {
+					cache.AddPodGroupMember(p)
+				}
+			}
+			if err := cache.UpdateSnapshot(logger, snapshot); err != nil {
+				t.Fatalf("Failed to update snapshot: %v", err)
 			}
 
 			// Build nodes with pods
@@ -609,8 +626,20 @@ func TestPodGroupEvaluator_SelectVictimsOnDomain(t *testing.T) {
 			for _, pg := range tt.initPodGroups {
 				podGroups[pg.Name] = pg
 			}
+
+			for _, p := range tt.initPods {
+				if p.Spec.SchedulingGroup != nil && p.Spec.SchedulingGroup.PodGroupName != nil {
+					cache.AddPodGroupMember(p)
+				}
+			}
+			if err := cache.UpdateSnapshot(logger, snapshot); err != nil {
+				t.Fatalf("Failed to update snapshot: %v", err)
+			}
 			pgLister := &mockPodGroupLister{podGroups: podGroups}
-			domain := newDomainForWorkloadPreemption(domainNodes, pgLister, "test-domain")
+			domain, err := newDomainForWorkloadPreemption(snapshot, pgLister, domainNodes, "test-domain")
+			if err != nil {
+				t.Fatalf("Failed to create domain: %v", err)
+			}
 
 			// Create a mock podGroupSchedulingFunc.
 			// This simulates whether the preempting PodGroup can schedule given the current

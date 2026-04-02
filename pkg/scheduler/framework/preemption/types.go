@@ -17,18 +17,17 @@ limitations under the License.
 package preemption
 
 import (
-	"maps"
-	"slices"
+	"errors"
 	"sync/atomic"
 
 	v1 "k8s.io/api/core/v1"
 	schedulingapi "k8s.io/api/scheduling/v1alpha2"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	schedulinglisters "k8s.io/client-go/listers/scheduling/v1alpha2"
 	corev1helpers "k8s.io/component-helpers/scheduling/corev1"
 	extenderv1 "k8s.io/kube-scheduler/extender/v1"
 	fwk "k8s.io/kube-scheduler/framework"
+	"k8s.io/kubernetes/pkg/scheduler/framework"
 
 	"k8s.io/kubernetes/pkg/scheduler/util"
 )
@@ -76,11 +75,42 @@ func (p *podGroupPreemptor) PreemptionPolicy() v1.PreemptionPolicy {
 	return p.preemptionPolicy
 }
 
+// Preemptor abstracts the entity that initiates preemption.
+// It acts as a unified interface for single Pod or a PodGroup cases,
+// allowing the preemption logic to treat them polymorphically.
+type Preemptor interface {
+	// Priority returns the scheduling priority of the preemptor.
+	// This value is used to identify potential victims (which must have lower priority).
+	Priority() int32
+
+	// Members returns the list of Pods that belong to this preemptor.
+	// For a single Pod preemptor, this returns a slice containing only that Pod.
+	// For a PodGroup, this returns all Pods in the group.
+	Members() []*v1.Pod
+}
+
+// Domain represents the boundary or scope within which the preemption logic is evaluated.
+// It abstracts the scheduling domain, which can range from a single Node (for standard Pod preemption)
+// to a group of Nodes or the entire Cluster (for PodGroup preemption).
+type Domain interface {
+	// Nodes returns a list of NodeInfo objects that belong to this domain.
+	// The preemption logic uses this to check feasibility and resource availability
+	// within the specific scope.
+	Nodes() []fwk.NodeInfo
+
+	// GetAllPossibleVictims returns all potential victims running within this domain (individual Pods or PodGroups).
+	GetAllPossibleVictims() []DomainVictim
+
+	// GetName returns a unique identifier for the domain.
+	// This is primarily used for logging and debugging purposes.
+	GetName() string
+}
+
 // domain represents the boundary or scope within which the preemption logic is evaluated.
 type domain struct {
 	nodes              []fwk.NodeInfo
 	name               string
-	allPossibleVictims []*victim
+	allPossibleVictims []DomainVictim
 }
 
 // isPodGroupPreemptiblePod checks if a pod is a part of a pod group that should
@@ -107,34 +137,107 @@ func isPodGroupPreemptiblePod(p *v1.Pod, pgLister schedulinglisters.PodGroupList
 // on the pods and their scheduling groups.
 // Pods that are part of a pod group with the PodGroup disruption mode are grouped
 // together into a single victim. Otherwise, they are treated as individual victims.
-func newDomainForWorkloadPreemption(nodes []fwk.NodeInfo, pgLister schedulinglisters.PodGroupLister, name string) *domain {
-	victimMap := map[types.UID]*victim{}
+func newDomainForWorkloadPreemption(snapshot fwk.SharedLister, pgLister schedulinglisters.PodGroupLister, nodes []fwk.NodeInfo, name string) (Domain, error) {
+	podGroupStates := snapshot.PodGroupStates()
+
+	var allPossibleVictims []DomainVictim
+	processedPodGroups := make(map[string]bool)
 	for _, node := range nodes {
-		for _, p := range node.GetPods() {
-			// TODO: Calling the lister here is not ideal given we do this
-			// for every pod in the cluster. Instead, we should be getting
-			// this information from the snapshot.
-			pg, ok := isPodGroupPreemptiblePod(p.GetPod(), pgLister)
-			if !ok {
-				victimMap[p.GetPod().UID] = newVictim([]fwk.PodInfo{p}, corev1helpers.PodPriority(p.GetPod()), []fwk.NodeInfo{node})
-				continue
+		for _, podInfo := range node.GetPods() {
+			p := podInfo.GetPod()
+			if p.Spec.SchedulingGroup == nil || p.Spec.SchedulingGroup.PodGroupName == nil {
+				v, err := newDomainVictim(snapshot, []fwk.PodInfo{podInfo}, corev1helpers.PodPriority(p))
+				if err != nil {
+					return nil, err
+				}
+				allPossibleVictims = append(allPossibleVictims, v)
+			} else {
+				pgName := *p.Spec.SchedulingGroup.PodGroupName
+				if processedPodGroups[pgName] {
+					continue
+				}
+				pg, err := pgLister.PodGroups(p.GetNamespace()).Get(pgName)
+				isPodGroupMode := err == nil && pg.Spec.DisruptionMode != nil && *pg.Spec.DisruptionMode == schedulingapi.DisruptionModePodGroup
+				if isPodGroupMode {
+					processedPodGroups[pgName] = true
+					pgState, err := podGroupStates.Get(p.GetNamespace(), pgName)
+					if err != nil {
+						return nil, err
+					}
+					pods := pgState.ScheduledPods()
+					podInfos := make([]fwk.PodInfo, len(pods))
+					for i, p := range pods {
+						podInfos[i], _ = framework.NewPodInfo(p)
+					}
+					v, err := newDomainVictim(snapshot, podInfos, util.PodGroupPriority(pg))
+					if err != nil {
+						return nil, err
+					}
+					allPossibleVictims = append(allPossibleVictims, v)
+				} else {
+					v, err := newDomainVictim(snapshot, []fwk.PodInfo{podInfo}, corev1helpers.PodPriority(p))
+					if err != nil {
+						return nil, err
+					}
+					allPossibleVictims = append(allPossibleVictims, v)
+				}
 			}
-			victim, ok := victimMap[pg.UID]
-			if ok {
-				victim.pods = append(victim.pods, p)
-				victim.affectedNodes[node.Node().Name] = node
-				continue
-			}
-			victimMap[pg.UID] = newVictim([]fwk.PodInfo{p}, util.PodGroupPriority(pg), []fwk.NodeInfo{node})
 		}
 	}
 
-	allPossibleVictims := slices.Collect(maps.Values(victimMap))
 	return &domain{
 		nodes:              nodes,
 		allPossibleVictims: allPossibleVictims,
 		name:               name,
+	}, nil
+}
+
+// NewDomainForPodByPodPreemption creates a new Domain specific to standard Pod-by-Pod preemption.
+// It initializes the domain with a single node and creates a separate Victim for each Pod
+// currently running on that node.
+func NewDomainForPodByPodPreemption(snapshot fwk.SharedLister, node fwk.NodeInfo, name string) (Domain, error) {
+	podGroupStates := snapshot.PodGroupStates()
+
+	var allPossibleVictims []DomainVictim
+	processedPodGroups := make(map[string]bool)
+	for _, podInfo := range node.GetPods() {
+		p := podInfo.GetPod()
+		if p.Spec.SchedulingGroup == nil || p.Spec.SchedulingGroup.PodGroupName == nil {
+			v, err := newDomainVictim(snapshot, []fwk.PodInfo{podInfo}, corev1helpers.PodPriority(p))
+			if err != nil {
+				return nil, err
+			}
+			allPossibleVictims = append(allPossibleVictims, v)
+		} else {
+			pgName := *p.Spec.SchedulingGroup.PodGroupName
+			if processedPodGroups[pgName] {
+				continue
+			}
+			processedPodGroups[pgName] = true
+
+			pgState, err := podGroupStates.Get(p.GetNamespace(), pgName)
+			if err != nil {
+				return nil, err
+			}
+
+			pods := pgState.ScheduledPods()
+			podInfos := make([]fwk.PodInfo, len(pods))
+			for i, p := range pods {
+				podInfos[i], _ = framework.NewPodInfo(p)
+			}
+			v, err := newDomainVictim(snapshot, podInfos, corev1helpers.PodPriority(podInfo.GetPod()))
+			if err != nil {
+				return nil, err
+			}
+			allPossibleVictims = append(allPossibleVictims, v)
+		}
 	}
+
+	return &domain{
+		nodes:              []fwk.NodeInfo{node.Snapshot()},
+		allPossibleVictims: allPossibleVictims,
+		name:               name,
+	}, nil
 }
 
 // Nodes returns a list of NodeInfo objects that belong to this domain.
@@ -142,8 +245,7 @@ func (d *domain) Nodes() []fwk.NodeInfo {
 	return d.nodes
 }
 
-// // GetAllPossibleVictims returns all potential victims running within this domain.
-func (d *domain) GetAllPossibleVictims() []*victim {
+func (d *domain) GetAllPossibleVictims() []DomainVictim {
 	return d.allPossibleVictims
 }
 
@@ -156,40 +258,44 @@ func (d *domain) GetName() string {
 // victim represents an atomic entity that can be preempted (a victim).
 // It abstracts individual Pods and PodGroup, ensuring that
 // atomic entities are treated as a single unit during eviction.
+type Victim interface {
+	// Priority returns the priority of the preemption unit.
+	// For a single Pod, this is the Pod's priority.
+	// For a PodGroup, this is the priority of the PodGroup.
+	Priority() int32
+
+	// Pods returns the list of all Pods that belong to this preemption unit.
+	// Evicting this unit implies evicting all Pods in this list.
+	Pods() []fwk.PodInfo
+
+	// EarliestStartTime returns the earliest start time of all Pods in this preemption unit.
+	EarliestStartTime() *metav1.Time
+
+	// IsPodGroup returns true if the preemption unit represents a PodGroup.
+	IsPodGroup() bool
+}
+
+// DomainVictim extends Victim to include information about the nodes affected by its eviction.
+// It represents a preemption unit within a specific scheduling domain and allows
+// the preemption logic to understand the blast radius of the eviction across multiple nodes.
+type DomainVictim interface {
+	Victim
+	// AffectedNodes returns a map of Node names to NodeInfo for all nodes
+	// where members of this preemption unit are currently running.
+	// This allows the preemption logic to identify the blast radius of evicting this unit.
+	AffectedNodes() map[string]fwk.NodeInfo
+}
+
 type victim struct {
 	pods              []fwk.PodInfo
 	priority          int32
-	affectedNodes     map[string]fwk.NodeInfo
 	earliestStartTime *metav1.Time
-}
-
-// newVictim creates a new Victim representing a set of Pods (or a PodGroup) that can be preempted together.
-// It calculates the earliest start time among all provided Pods and identifies all nodes
-// affected by the potential eviction of these Pods.
-func newVictim(pods []fwk.PodInfo, priority int32, nodeInfos []fwk.NodeInfo) *victim {
-	nodes := make(map[string]fwk.NodeInfo)
-	for _, node := range nodeInfos {
-		nodes[node.Node().Name] = node
-	}
-
-	var earliest *metav1.Time
-	for _, pInfo := range pods {
-		t := util.GetPodStartTime(pInfo.GetPod())
-		if earliest == nil || (t != nil && t.Before(earliest)) {
-			earliest = t
-		}
-	}
-
-	return &victim{
-		affectedNodes:     nodes,
-		priority:          priority,
-		pods:              pods,
-		earliestStartTime: earliest,
-	}
 }
 
 // Pods returns the list of all Pods that belong to this preemption unit.
 // Evicting this unit implies evicting all Pods in this list.
+var _ Victim = &victim{}
+
 func (v *victim) Pods() []fwk.PodInfo {
 	return v.pods
 }
@@ -201,13 +307,6 @@ func (v *victim) Priority() int32 {
 	return v.priority
 }
 
-// AffectedNodes returns a map of Node names to NodeInfo for all nodes
-// where members of this preemption unit are currently running.
-// This allows the preemption logic to identify the blast radius of evicting this unit.
-func (v *victim) AffectedNodes() map[string]fwk.NodeInfo {
-	return v.affectedNodes
-}
-
 // EarliestStartTime returns the earliest start time of all Pods in this victim.
 func (v *victim) EarliestStartTime() *metav1.Time {
 	return v.earliestStartTime
@@ -215,7 +314,59 @@ func (v *victim) EarliestStartTime() *metav1.Time {
 
 // IsPodGroup returns true if the preemption unit represents a PodGroup.
 func (v *victim) IsPodGroup() bool {
-	return v.pods[0].GetPod().Spec.SchedulingGroup != nil
+	return v.pods[0].GetPod().Spec.SchedulingGroup != nil && v.pods[0].GetPod().Spec.SchedulingGroup.PodGroupName != nil
+}
+
+// NewVictim creates a new Victim representing a set of Pods (or a PodGroup) that can be preempted together.
+// It calculates the earliest start time among all provided Pods
+func NewVictim(pods []fwk.PodInfo, priority int32) Victim {
+	var earliest *metav1.Time
+	for _, pInfo := range pods {
+		t := util.GetPodStartTime(pInfo.GetPod())
+		if earliest == nil || (t != nil && t.Before(earliest)) {
+			earliest = t
+		}
+	}
+
+	return &victim{
+		priority:          priority,
+		pods:              pods,
+		earliestStartTime: earliest,
+	}
+}
+
+// domainVictim is the default implementation of the DomainVictim interface,
+// wrapping a Victim and explicitly maintaining the set of affected nodes.
+type domainVictim struct {
+	Victim
+	affectedNodes map[string]fwk.NodeInfo
+}
+
+func (dv *domainVictim) AffectedNodes() map[string]fwk.NodeInfo {
+	return dv.affectedNodes
+}
+
+var _ DomainVictim = &domainVictim{}
+
+// newDomainVictim creates a DomainVictim from the given pods and priority.
+// It retrieves the NodeInfo for each pod from the snapshot and stores its copy
+// in the affectedNodes map to represent the nodes affected by evicting these pods.
+func newDomainVictim(snapshot fwk.SharedLister, pods []fwk.PodInfo, priority int32) (DomainVictim, error) {
+	nodeSnapshot := snapshot.NodeInfos()
+	nodes := make(map[string]fwk.NodeInfo)
+	for _, pInfo := range pods {
+		nodeName := pInfo.GetPod().Spec.NodeName
+		nodeInfo, err := nodeSnapshot.Get(nodeName)
+		if err != nil {
+			return nil, errors.New("failed to get node info from snapshot")
+		}
+		nodes[nodeName] = nodeInfo.Snapshot()
+	}
+
+	return &domainVictim{
+		Victim:        NewVictim(pods, priority),
+		affectedNodes: nodes,
+	}, nil
 }
 
 // Candidate represents a nominated node on which the preemptor can be scheduled,
