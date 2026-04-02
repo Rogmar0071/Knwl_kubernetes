@@ -490,6 +490,36 @@
   - extension_point
   - plugin
   - profile
+- name: plugin_execution_duration_seconds
+  subsystem: scheduler
+  help: Duration for running a plugin at a specific extension point.
+  type: Histogram
+  stabilityLevel: BETA
+  labels:
+  - extension_point
+  - plugin
+  - status
+  buckets:
+  - 1e-05
+  - 1.5e-05
+  - 2.25e-05
+  - 3.375e-05
+  - 5.0625e-05
+  - 7.59375e-05
+  - 0.0001139063
+  - 0.0001708594
+  - 0.0002562891
+  - 0.0003844336
+  - 0.0005766504
+  - 0.0008649756
+  - 0.0012974634
+  - 0.0019461951
+  - 0.0029192926
+  - 0.0043789389
+  - 0.0065684084
+  - 0.0098526125
+  - 0.0147789188
+  - 0.0221683782
 - name: pod_scheduling_sli_duration_seconds
   subsystem: scheduler
   help: E2e latency for a pod being scheduled, from the time the pod enters the scheduling
@@ -1036,6 +1066,27 @@
   labels:
   - profile
   - result
+- name: scheduling_algorithm_duration_seconds
+  subsystem: scheduler
+  help: Scheduling algorithm latency in seconds
+  type: Histogram
+  stabilityLevel: BETA
+  buckets:
+  - 0.001
+  - 0.002
+  - 0.004
+  - 0.008
+  - 0.016
+  - 0.032
+  - 0.064
+  - 0.128
+  - 0.256
+  - 0.512
+  - 1.024
+  - 2.048
+  - 4.096
+  - 8.192
+  - 16.384
 - name: scheduling_attempt_duration_seconds
   subsystem: scheduler
   help: Scheduling attempt latency in seconds (scheduling algorithm + binding)
