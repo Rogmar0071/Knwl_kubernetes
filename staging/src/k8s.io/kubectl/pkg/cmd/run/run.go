@@ -559,7 +559,7 @@ func getRestartPolicy(cmd *cobra.Command, interactive bool) (corev1.RestartPolic
 	case corev1.RestartPolicyNever:
 		return corev1.RestartPolicyNever, nil
 	}
-	return "", cmdutil.UsageErrorf(cmd, "invalid restart policy: %s", restart)
+	return "", cmdutil.UsageErrorf(cmd, "invalid restart policy: %s, valid values are: %s, %s, %s", restart, corev1.RestartPolicyAlways, corev1.RestartPolicyOnFailure, corev1.RestartPolicyNever)
 }
 
 func verifyImagePullPolicy(cmd *cobra.Command) error {
@@ -570,7 +570,7 @@ func verifyImagePullPolicy(cmd *cobra.Command) error {
 	case "":
 		return nil
 	}
-	return cmdutil.UsageErrorf(cmd, "invalid image pull policy: %s", pullPolicy)
+	return cmdutil.UsageErrorf(cmd, "invalid image pull policy: %s, valid values are: %s, %s, %s", pullPolicy, corev1.PullAlways, corev1.PullIfNotPresent, corev1.PullNever)
 }
 
 func (o *RunOptions) generateService(f cmdutil.Factory, cmd *cobra.Command, paramsIn map[string]interface{}) (*RunObject, error) {

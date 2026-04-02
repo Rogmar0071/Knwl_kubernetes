@@ -101,6 +101,38 @@ func TestGetRestartPolicy(t *testing.T) {
 	}
 }
 
+func TestGetRestartPolicyErrorListsValidValues(t *testing.T) {
+	cmd := &cobra.Command{}
+	cmd.Flags().String("restart", "", i18n.T("dummy restart flag)"))
+	cmd.Flags().Lookup("restart").Value.Set("never")
+	_, err := getRestartPolicy(cmd, false)
+	if err == nil {
+		t.Fatal("expected error for lowercase 'never'")
+	}
+	errMsg := err.Error()
+	for _, policy := range []corev1.RestartPolicy{corev1.RestartPolicyAlways, corev1.RestartPolicyOnFailure, corev1.RestartPolicyNever} {
+		if !strings.Contains(errMsg, string(policy)) {
+			t.Errorf("error message %q does not contain valid value %q", errMsg, policy)
+		}
+	}
+}
+
+func TestVerifyImagePullPolicyErrorListsValidValues(t *testing.T) {
+	cmd := &cobra.Command{}
+	cmd.Flags().String("image-pull-policy", "", i18n.T("dummy pull policy flag)"))
+	cmd.Flags().Lookup("image-pull-policy").Value.Set("always")
+	err := verifyImagePullPolicy(cmd)
+	if err == nil {
+		t.Fatal("expected error for lowercase 'always'")
+	}
+	errMsg := err.Error()
+	for _, policy := range []corev1.PullPolicy{corev1.PullAlways, corev1.PullIfNotPresent, corev1.PullNever} {
+		if !strings.Contains(errMsg, string(policy)) {
+			t.Errorf("error message %q does not contain valid value %q", errMsg, policy)
+		}
+	}
+}
+
 func TestGetEnv(t *testing.T) {
 	test := struct {
 		input    []string
