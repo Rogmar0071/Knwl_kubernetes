@@ -168,6 +168,26 @@ func TestCacheUpdatePod(t *testing.T) {
 	}
 }
 
+func TestCacheUpdatePodNotInCache(t *testing.T) {
+	cache := New()
+	logger, _ := ktesting.NewTestContext(t)
+
+	// Pod that was never added to the cache (e.g. rejected during admission).
+	oldPod := makePod("rejected-pod", "100m", "256Mi")
+	newPod := makePod("rejected-pod", "200m", "512Mi")
+
+	// UpdatePod should be a no-op: RemovePod fails, so AddPod must be skipped.
+	cache.UpdatePod(logger, oldPod, newPod)
+
+	if cache.PodCount() != 0 {
+		t.Errorf("expected 0 pods after updating a pod not in cache, got %d", cache.PodCount())
+	}
+	snapshot := cache.Snapshot()
+	if snapshot.Requested.MilliCPU != 0 {
+		t.Errorf("expected 0 milliCPU after updating a pod not in cache, got %d", snapshot.Requested.MilliCPU)
+	}
+}
+
 func makePod(name, cpu, memory string) *v1.Pod {
 	return &v1.Pod{
 		ObjectMeta: metav1.ObjectMeta{

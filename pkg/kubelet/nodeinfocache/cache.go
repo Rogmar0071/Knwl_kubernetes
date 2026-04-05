@@ -67,12 +67,15 @@ func (c *Cache) RemovePod(logger klog.Logger, pod *v1.Pod) {
 }
 
 // UpdatePod updates a pod in the cache (remove old, add new).
-// If the old pod is not found (e.g. it was rejected during admission), the error is logged and ignored.
+// If the old pod is not found (e.g. it was rejected during admission or is
+// terminating), the update is skipped entirely — only admitted pods belong
+// in the cache.
 func (c *Cache) UpdatePod(logger klog.Logger, oldPod, newPod *v1.Pod) {
 	c.lock.Lock()
 	defer c.lock.Unlock()
 	if err := c.nodeInfo.RemovePod(logger, oldPod); err != nil {
-		logger.V(4).Info("Pod not found in cache during update", "pod", klog.KObj(oldPod), "err", err)
+		logger.V(4).Info("Pod not found in cache during update, skipping add", "pod", klog.KObj(oldPod), "err", err)
+		return
 	}
 	c.nodeInfo.AddPod(newPod)
 }
