@@ -726,3 +726,64 @@ func TestErrorMatcher_Render(t *testing.T) {
 		})
 	}
 }
+
+func TestIsChildPath(t *testing.T) {
+	testCases := []struct {
+		name     string
+		parent   string
+		child    string
+		expected bool
+	}{
+		{
+			name:     "child is a descendant array element",
+			parent:   "spec.containers",
+			child:    "spec.containers[0]",
+			expected: true,
+		},
+		{
+			name:     "child is a subfield",
+			parent:   "spec.container",
+			child:    "spec.container.name",
+			expected: true,
+		},
+		{
+			name:     "not a child, just common prefix",
+			parent:   "spec.container",
+			child:    "spec.containers",
+			expected: false,
+		},
+		{
+			name:     "parent is empty",
+			parent:   "",
+			child:    "spec.containers",
+			expected: false,
+		},
+		{
+			name:     "child is shorter than parent",
+			parent:   "spec.containers",
+			child:    "spec",
+			expected: false,
+		},
+		{
+			name:     "child is equal to parent",
+			parent:   "spec.containers",
+			child:    "spec.containers",
+			expected: false,
+		},
+		{
+			name:     "child does not match parent prefix",
+			parent:   "spec.containers",
+			child:    "status.conditions",
+			expected: false,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			result := isChildPath(tc.parent, tc.child)
+			if result != tc.expected {
+				t.Errorf("isChildPath(%q, %q) = %v, want %v", tc.parent, tc.child, result, tc.expected)
+			}
+		})
+	}
+}

@@ -92,7 +92,11 @@ func (strategy) ValidateUpdate(ctx context.Context, obj, old runtime.Object) fie
 
 	allErrs := validation.ValidateRoleBindingUpdate(newRoleBinding, oldRoleBinding)
 
-	return rest.ValidateDeclarativelyWithMigrationChecks(ctx, legacyscheme.Scheme, newRoleBinding, oldRoleBinding, allErrs, operation.Update, rest.WithShortCircuitMismatch())
+	configOptions := []rest.ValidationConfig{}
+	// This is needed because RoleBinding.RoleRef is immutable and if it is changed, we want to
+	// the declarative validation shortcircuit error to match with hand written validation errors for child fields.
+	configOptions = append(configOptions, rest.WithShortCircuitMismatch())
+	return rest.ValidateDeclarativelyWithMigrationChecks(ctx, legacyscheme.Scheme, newRoleBinding, oldRoleBinding, allErrs, operation.Update, configOptions...)
 }
 
 // WarningsOnUpdate returns warnings for the given update.
