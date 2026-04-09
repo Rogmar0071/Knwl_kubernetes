@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/api/errors"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -91,40 +92,84 @@ func TestGenerateName(t *testing.T) {
 	})
 }
 
-// TestAllowUnconditionalUpdate verifies that APIs prefer AllowUnconditionalUpdate() = true.
+// TestAllowUnconditionalUpdate verifies that APIs prefer AllowUnconditionalUpdate() = false.
 //
-// Rationale: Users should be able to update objects without knowing the current resourceVersion.
+// Rationale: Unconditional updates can result in accidental overwrites. APIs should encourage
+// users to either use conditional updates or patch operations.
 func TestAllowUnconditionalUpdate(t *testing.T) {
 	exempt := sets.New(
-		// Grandfathered APIs with no documented rationale:
+		// Grandfathered APIs:
 		"apiservices.apiregistration.k8s.io",
+		"certificatesigningrequests.v1.certificates.k8s.io",
+		"clusterrolebindings.v1.rbac.authorization.k8s.io",
+		"clusterroles.v1.rbac.authorization.k8s.io",
 		"clustertrustbundles.certificates.k8s.io",
+		"configmaps.v1",
+		"controllerrevisions.v1.apps",
+		"cronjobs.v1.batch",
 		"csidrivers.storage.k8s.io",
 		"csinodes.storage.k8s.io",
 		"csistoragecapacities.storage.k8s.io",
 		"customresourcedefinitions.apiextensions.k8s.io",
+		"daemonsets.v1.apps",
+		"deployments.v1.apps",
+		"deviceclasses.v1.resource.k8s.io",
+		"endpoints.v1",
+		"endpointslices.v1.discovery.k8s.io",
+		"events.v1.events.k8s.io",
+		"events.v1",
+		"flowschemas.v1.flowcontrol.apiserver.k8s.io",
+		"foos.cr.bar.com",
+		"horizontalpodautoscalers.v1.autoscaling",
+		"horizontalpodautoscalers.v2.autoscaling",
+		"ingressclasses.v1.networking.k8s.io",
+		"ingresses.v1.networking.k8s.io",
+		"integers.random.numbers.com",
+		"ipaddresses.v1.networking.k8s.io",
+		"jobs.v1.batch",
 		"leasecandidates.coordination.k8s.io",
 		"leases.coordination.k8s.io",
+		"limitranges.v1",
 		"mutatingadmissionpolicies.admissionregistration.k8s.io",
 		"mutatingadmissionpolicybindings.admissionregistration.k8s.io",
 		"mutatingwebhookconfigurations.admissionregistration.k8s.io",
+		"namespaces.v1",
+		"networkpolicies.v1.networking.k8s.io",
+		"nodes.v1",
+		"pandas.awesome.bears.com",
+		"pants.custom.fancy.com",
+		"persistentvolumeclaims.v1",
+		"persistentvolumes.v1",
 		"podcertificaterequests.certificates.k8s.io",
 		"poddisruptionbudgets.policy",
+		"pods.v1",
+		"podtemplates.v1",
+		"priorityclasses.v1.scheduling.k8s.io",
+		"prioritylevelconfigurations.v1.flowcontrol.apiserver.k8s.io",
+		"replicasets.v1.apps",
+		"replicationcontrollers.v1",
+		"resourceclaims.v1.resource.k8s.io",
+		"resourceclaimtemplates.v1.resource.k8s.io",
+		"resourcequotas.v1",
+		"resourceslices.v1.resource.k8s.io",
+		"rolebindings.v1.rbac.authorization.k8s.io",
+		"roles.v1.rbac.authorization.k8s.io",
 		"runtimeclasses.node.k8s.io",
+		"secrets.v1",
+		"serviceaccounts.v1",
+		"servicecidrs.v1.networking.k8s.io",
+		"services.v1",
+		"statefulsets.v1.apps",
+		"storageclasses.v1.storage.k8s.io",
 		"storageversionmigrations.storagemigration.k8s.io",
 		"storageversions.internal.apiserver.k8s.io",
 		"validatingadmissionpolicies.admissionregistration.k8s.io",
 		"validatingadmissionpolicybindings.admissionregistration.k8s.io",
 		"validatingwebhookconfigurations.admissionregistration.k8s.io",
 		"volumeattachments.storage.k8s.io",
-
-		// Custom resources are all configured with AllowUnconditionalUpdate() = false
-		"foos.cr.bar.com",
-		"integers.random.numbers.com",
-		"pandas.awesome.bears.com",
-		"pants.custom.fancy.com",
+		"volumeattributesclasses.v1.storage.k8s.io",
 	)
-	TestAllDefinitions(t, "allow-unconditional-update", func(t *testing.T, api Definition) {
+	TestAllDefinitions(t, "unconditional-update", func(t *testing.T, api Definition) {
 		if !api.HasVerb("create") || !api.HasVerb("get") || !api.HasVerb("update") || !api.HasVerb("delete") {
 			t.Skip("Resource does not support create, get, update, and delete")
 		}
@@ -138,7 +183,8 @@ func TestAllowUnconditionalUpdate(t *testing.T) {
 
 		created.SetResourceVersion("")
 		_, err = client.Update(context.TODO(), created, metav1.UpdateOptions{})
-		assertDefault(t, api.Mapping.Resource, "AllowUnconditionalUpdate must be true", err == nil, exempt)
+
+		assertDefault(t, api.Mapping.Resource, "AllowUnconditionalUpdate must be false", errors.IsConflict(err), exempt)
 	})
 }
 
