@@ -228,6 +228,18 @@ func (ed *emptyDir) GetAttributes() volume.Attributes {
 	}
 }
 
+func (ed *emptyDir) getSizeLimit() *resource.Quantity {
+	if ed.pod == nil || ed.plugin == nil || ed.plugin.host == nil {
+		return ed.sizeLimit
+	}
+	uniqueName := fmt.Sprintf("kubernetes.io/empty-dir/%s/%s", ed.pod.UID, ed.volName)
+	allocatedSize, err := ed.plugin.host.GetAllocatedSizeLimit(uniqueName)
+	if err != nil || allocatedSize == nil {
+		return ed.sizeLimit
+	}
+	return allocatedSize
+}
+
 // SetUp creates new directory.
 func (ed *emptyDir) SetUp(mounterArgs volume.MounterArgs) error {
 	return ed.SetUpAt(ed.GetPath(), mounterArgs)
@@ -252,6 +264,8 @@ func (ed *emptyDir) SetUpAt(dir string, mounterArgs volume.MounterArgs) error {
 	if volumeutil.IsReady(readyDir) {
 		if ed.medium == v1.StorageMediumMemory && !notMnt {
 			// Check if size update is needed
+			// TODO: Make sure this is comparing allocated and actual
+			// and not spec and actual
 			mountPoints, err := ed.mounter.List()
 			if err == nil {
 				var currentSize *resource.Quantity
@@ -272,9 +286,10 @@ func (ed *emptyDir) SetUpAt(dir string, mounterArgs volume.MounterArgs) error {
 				}
 
 				sizeChanged := false
-				if currentSize == nil && ed.sizeLimit != nil && !ed.sizeLimit.IsZero() {
+				sizeLimit := ed.getSizeLimit()
+				if currentSize == nil && sizeLimit != nil && !sizeLimit.IsZero() {
 					sizeChanged = true
-				} else if currentSize != nil && ed.sizeLimit != nil && currentSize.Value() != ed.sizeLimit.Value() {
+				} else if currentSize != nil && sizeLimit != nil && currentSize.Value() != sizeLimit.Value() {
 					sizeChanged = true
 				}
 
@@ -609,8 +624,9 @@ func getVolumeSource(spec *volume.Spec) (*v1.EmptyDirVolumeSource, bool) {
 
 func (ed *emptyDir) generateTmpfsMountOptions(noswapSupported bool) (options []string) {
 	// Linux system default is 50% of capacity.
-	if ed.sizeLimit != nil && ed.sizeLimit.Value() > 0 {
-		options = append(options, fmt.Sprintf("size=%d", ed.sizeLimit.Value()))
+	sizeLimit := ed.getSizeLimit()
+	if sizeLimit != nil && sizeLimit.Value() > 0 {
+		options = append(options, fmt.Sprintf("size=%d", sizeLimit.Value()))
 	}
 
 	if noswapSupported {

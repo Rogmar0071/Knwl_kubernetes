@@ -310,7 +310,7 @@ func (kvh *kubeletVolumeHost) GetAllocatedSizeLimit(volumeName string) (*resourc
 	// We can extract the Pod UID directly from this string.
 	klog.Infoln("kubelet volume host name", volumeName)
 	parts := strings.Split(volumeName, "/")
-	if len(parts) < 3 {
+	if len(parts) < 4 {
 		// Log for your own debugging, but DO NOT return an error.
 		klog.Infof("Skipping volume resize check, name not in expected format: %v", volumeName)
 		return nil, nil
