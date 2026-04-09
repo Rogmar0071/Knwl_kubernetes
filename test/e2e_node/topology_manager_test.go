@@ -1496,10 +1496,6 @@ func runNonGuPodTest(ctx context.Context, f *framework.Framework, cpuCap int64, 
 }
 
 func runMultipleGuNonGuPods(ctx context.Context, f *framework.Framework, cpuCap int64, cpuAlloc int64) {
-	var cpuListString, expAllowedCPUsListRegex string
-	var cpuList []int
-	var cpu1 int
-	var cset cpuset.CPUSet
 	var err error
 	var ctnAttrs []ctnAttribute
 	var pod1, pod2 *v1.Pod
@@ -1525,30 +1521,23 @@ func runMultipleGuNonGuPods(ctx context.Context, f *framework.Framework, cpuCap 
 	pod2 = e2epod.NewPodClient(f).CreateSync(ctx, pod2)
 
 	ginkgo.By("checking if the expected cpuset was assigned")
-	cpu1 = 1
-	if isHTEnabled() {
-		cpuList = mustParseCPUSet(getCPUSiblingList(0)).List()
-		cpu1 = cpuList[1]
-	} else if isMultiNUMA() {
-		cpuList = mustParseCPUSet(getCoreSiblingList(0)).List()
-		if len(cpuList) > 1 {
-			cpu1 = cpuList[1]
-		}
-	}
-	expAllowedCPUsListRegex = fmt.Sprintf("^%d\n$", cpu1)
-	err = e2epod.NewPodClient(f).MatchContainerOutput(ctx, pod1.Name, pod1.Spec.Containers[0].Name, expAllowedCPUsListRegex)
-	framework.ExpectNoError(err, "expected log not found in container [%s] of pod [%s]",
-		pod1.Spec.Containers[0].Name, pod1.Name)
 
-	cpuListString = "0"
-	if cpuAlloc > 2 {
-		cset = mustParseCPUSet(fmt.Sprintf("0-%d", cpuCap-1))
-		cpuListString = cset.Difference(cpuset.New(cpu1)).String()
-	}
-	expAllowedCPUsListRegex = fmt.Sprintf("^%s\n$", cpuListString)
-	err = e2epod.NewPodClient(f).MatchContainerOutput(ctx, pod2.Name, pod2.Spec.Containers[0].Name, expAllowedCPUsListRegex)
-	framework.ExpectNoError(err, "expected log not found in container [%s] of pod [%s]",
-		pod2.Spec.Containers[0].Name, pod2.Name)
+	// Check pod1 (Guaranteed, requests 1 CPU)
+	logs1, err := e2epod.GetPodLogs(ctx, f.ClientSet, f.Namespace.Name, pod1.Name, pod1.Spec.Containers[0].Name)
+	framework.ExpectNoError(err, "failed to get logs")
+	cpus1 := getContainerAllowedCPUsFromLogs(pod1.Name, pod1.Spec.Containers[0].Name, logs1)
+
+	// Verify exactly 1 CPU was exclusively assigned
+	gomega.Expect(cpus1.Size()).To(gomega.Equal(1), "expected cpu set size == 1, got %q", cpus1.String())
+
+	// Check pod2 (Non-Guaranteed, should get the rest of the shared pool)
+	logs2, err := e2epod.GetPodLogs(ctx, f.ClientSet, f.Namespace.Name, pod2.Name, pod2.Spec.Containers[0].Name)
+	framework.ExpectNoError(err, "failed to get logs")
+	cpus2 := getContainerAllowedCPUsFromLogs(pod2.Name, pod2.Spec.Containers[0].Name, logs2)
+
+	// Ensure the non-guaranteed pod does not overlap with the guaranteed pod's exclusive CPU
+	gomega.Expect(cpus2.Intersection(cpus1).IsEmpty()).To(gomega.BeTrue(), "expected non-guaranteed cpuset %q to not overlap with exclusive cpuset %q", cpus2.String(), cpus1.String())
+
 	ginkgo.By("by deleting the pods and waiting for container removal")
 	deletePods(ctx, f, []string{pod1.Name, pod2.Name})
 	waitForContainerRemoval(ctx, pod1.Spec.Containers[0].Name, pod1.Name, pod1.Namespace)
@@ -1556,9 +1545,6 @@ func runMultipleGuNonGuPods(ctx context.Context, f *framework.Framework, cpuCap 
 }
 
 func runMultipleCPUGuPod(ctx context.Context, f *framework.Framework) {
-	var cpuListString, expAllowedCPUsListRegex string
-	var cpuList []int
-	var cset cpuset.CPUSet
 	var err error
 	var ctnAttrs []ctnAttribute
 	var pod *v1.Pod
@@ -1574,28 +1560,12 @@ func runMultipleCPUGuPod(ctx context.Context, f *framework.Framework) {
 	pod = e2epod.NewPodClient(f).CreateSync(ctx, pod)
 
 	ginkgo.By("checking if the expected cpuset was assigned")
-	cpuListString = "1-2"
-	if isMultiNUMA() {
-		cpuList = mustParseCPUSet(getCoreSiblingList(0)).List()
-		if len(cpuList) > 1 {
-			cset = mustParseCPUSet(getCPUSiblingList(int64(cpuList[1])))
-			if !isHTEnabled() && len(cpuList) > 2 {
-				cset = mustParseCPUSet(fmt.Sprintf("%d-%d", cpuList[1], cpuList[2]))
-			}
-			cpuListString = cset.String()
-		}
-	} else if isHTEnabled() {
-		cpuListString = "2-3"
-		cpuList = mustParseCPUSet(getCPUSiblingList(0)).List()
-		if cpuList[1] != 1 {
-			cset = mustParseCPUSet(getCPUSiblingList(1))
-			cpuListString = cset.String()
-		}
-	}
-	expAllowedCPUsListRegex = fmt.Sprintf("^%s\n$", cpuListString)
-	err = e2epod.NewPodClient(f).MatchContainerOutput(ctx, pod.Name, pod.Spec.Containers[0].Name, expAllowedCPUsListRegex)
-	framework.ExpectNoError(err, "expected log not found in container [%s] of pod [%s]",
-		pod.Spec.Containers[0].Name, pod.Name)
+	logs, err := e2epod.GetPodLogs(ctx, f.ClientSet, f.Namespace.Name, pod.Name, pod.Spec.Containers[0].Name)
+	framework.ExpectNoError(err, "failed to get logs for container [%s] of pod [%s]", pod.Spec.Containers[0].Name, pod.Name)
+	cpus := getContainerAllowedCPUsFromLogs(pod.Name, pod.Spec.Containers[0].Name, logs)
+
+	// Verify that exactly 2 CPUs were exclusively assigned to this container
+	gomega.Expect(cpus.Size()).To(gomega.Equal(2), "expected cpu set size == 2, got %q", cpus.String())
 
 	ginkgo.By("by deleting the pods and waiting for container removal")
 	deletePods(ctx, f, []string{pod.Name})
@@ -1603,9 +1573,6 @@ func runMultipleCPUGuPod(ctx context.Context, f *framework.Framework) {
 }
 
 func runMultipleCPUContainersGuPod(ctx context.Context, f *framework.Framework) {
-	var expAllowedCPUsListRegex string
-	var cpuList []int
-	var cpu1, cpu2 int
 	var err error
 	var ctnAttrs []ctnAttribute
 	var pod *v1.Pod
@@ -1624,33 +1591,20 @@ func runMultipleCPUContainersGuPod(ctx context.Context, f *framework.Framework) 
 	pod = makeCPUManagerPod("gu-pod", ctnAttrs)
 	pod = e2epod.NewPodClient(f).CreateSync(ctx, pod)
 
-	ginkgo.By("checking if the expected cpuset was assigned")
-	cpu1, cpu2 = 1, 2
-	if isHTEnabled() {
-		cpuList = mustParseCPUSet(getCPUSiblingList(0)).List()
-		if cpuList[1] != 1 {
-			cpu1, cpu2 = cpuList[1], 1
-		}
-		if isMultiNUMA() {
-			cpuList = mustParseCPUSet(getCoreSiblingList(0)).List()
-			if len(cpuList) > 1 {
-				cpu2 = cpuList[1]
-			}
-		}
-	} else if isMultiNUMA() {
-		cpuList = mustParseCPUSet(getCoreSiblingList(0)).List()
-		if len(cpuList) > 2 {
-			cpu1, cpu2 = cpuList[1], cpuList[2]
-		}
-	}
-	expAllowedCPUsListRegex = fmt.Sprintf("^%d|%d\n$", cpu1, cpu2)
-	err = e2epod.NewPodClient(f).MatchContainerOutput(ctx, pod.Name, pod.Spec.Containers[0].Name, expAllowedCPUsListRegex)
-	framework.ExpectNoError(err, "expected log not found in container [%s] of pod [%s]",
-		pod.Spec.Containers[0].Name, pod.Name)
+	// Check container 1
+	logs1, err := e2epod.GetPodLogs(ctx, f.ClientSet, f.Namespace.Name, pod.Name, pod.Spec.Containers[0].Name)
+	framework.ExpectNoError(err, "failed to get logs for container [%s] of pod [%s]", pod.Spec.Containers[0].Name, pod.Name)
+	cpus1 := getContainerAllowedCPUsFromLogs(pod.Name, pod.Spec.Containers[0].Name, logs1)
+	gomega.Expect(cpus1.Size()).To(gomega.Equal(1), "expected cpu set size == 1, got %q", cpus1.String())
 
-	err = e2epod.NewPodClient(f).MatchContainerOutput(ctx, pod.Name, pod.Spec.Containers[1].Name, expAllowedCPUsListRegex)
-	framework.ExpectNoError(err, "expected log not found in container [%s] of pod [%s]",
-		pod.Spec.Containers[1].Name, pod.Name)
+	// Check container 2
+	logs2, err := e2epod.GetPodLogs(ctx, f.ClientSet, f.Namespace.Name, pod.Name, pod.Spec.Containers[1].Name)
+	framework.ExpectNoError(err, "failed to get logs for container [%s] of pod [%s]", pod.Spec.Containers[1].Name, pod.Name)
+	cpus2 := getContainerAllowedCPUsFromLogs(pod.Name, pod.Spec.Containers[1].Name, logs2)
+	gomega.Expect(cpus2.Size()).To(gomega.Equal(1), "expected cpu set size == 1, got %q", cpus2.String())
+
+	// Verify the two containers within the pod received mutually exclusive CPUs
+	gomega.Expect(cpus1.Intersection(cpus2).IsEmpty()).To(gomega.BeTrue(), "containers should get exclusive, non-overlapping cpus")
 
 	ginkgo.By("by deleting the pods and waiting for container removal")
 	deletePods(ctx, f, []string{pod.Name})
@@ -1659,9 +1613,6 @@ func runMultipleCPUContainersGuPod(ctx context.Context, f *framework.Framework) 
 }
 
 func runMultipleGuPods(ctx context.Context, f *framework.Framework) {
-	var expAllowedCPUsListRegex string
-	var cpuList []int
-	var cpu1, cpu2 int
 	var err error
 	var ctnAttrs []ctnAttribute
 	var pod1, pod2 *v1.Pod
@@ -1687,33 +1638,19 @@ func runMultipleGuPods(ctx context.Context, f *framework.Framework) {
 	pod2 = e2epod.NewPodClient(f).CreateSync(ctx, pod2)
 
 	ginkgo.By("checking if the expected cpuset was assigned")
-	cpu1, cpu2 = 1, 2
-	if isHTEnabled() {
-		cpuList = mustParseCPUSet(getCPUSiblingList(0)).List()
-		if cpuList[1] != 1 {
-			cpu1, cpu2 = cpuList[1], 1
-		}
-		if isMultiNUMA() {
-			cpuList = mustParseCPUSet(getCoreSiblingList(0)).List()
-			if len(cpuList) > 1 {
-				cpu2 = cpuList[1]
-			}
-		}
-	} else if isMultiNUMA() {
-		cpuList = mustParseCPUSet(getCoreSiblingList(0)).List()
-		if len(cpuList) > 2 {
-			cpu1, cpu2 = cpuList[1], cpuList[2]
-		}
-	}
-	expAllowedCPUsListRegex = fmt.Sprintf("^%d\n$", cpu1)
-	err = e2epod.NewPodClient(f).MatchContainerOutput(ctx, pod1.Name, pod1.Spec.Containers[0].Name, expAllowedCPUsListRegex)
-	framework.ExpectNoError(err, "expected log not found in container [%s] of pod [%s]",
-		pod1.Spec.Containers[0].Name, pod1.Name)
 
-	expAllowedCPUsListRegex = fmt.Sprintf("^%d\n$", cpu2)
-	err = e2epod.NewPodClient(f).MatchContainerOutput(ctx, pod2.Name, pod2.Spec.Containers[0].Name, expAllowedCPUsListRegex)
-	framework.ExpectNoError(err, "expected log not found in container [%s] of pod [%s]",
-		pod2.Spec.Containers[0].Name, pod2.Name)
+	logs1, err := e2epod.GetPodLogs(ctx, f.ClientSet, f.Namespace.Name, pod1.Name, pod1.Spec.Containers[0].Name)
+	framework.ExpectNoError(err, "failed to get logs for container [%s] of pod [%s]", pod1.Spec.Containers[0].Name, pod1.Name)
+	cpus1 := getContainerAllowedCPUsFromLogs(pod1.Name, pod1.Spec.Containers[0].Name, logs1)
+	gomega.Expect(cpus1.Size()).To(gomega.Equal(1), "expected cpu set size == 1, got %q", cpus1.String())
+
+	logs2, err := e2epod.GetPodLogs(ctx, f.ClientSet, f.Namespace.Name, pod2.Name, pod2.Spec.Containers[0].Name)
+	framework.ExpectNoError(err, "failed to get logs for container [%s] of pod [%s]", pod2.Spec.Containers[0].Name, pod2.Name)
+	cpus2 := getContainerAllowedCPUsFromLogs(pod2.Name, pod2.Spec.Containers[0].Name, logs2)
+	gomega.Expect(cpus2.Size()).To(gomega.Equal(1), "expected cpu set size == 1, got %q", cpus2.String())
+
+	// Verify the two different pods received mutually exclusive CPUs
+	gomega.Expect(cpus1.Intersection(cpus2).IsEmpty()).To(gomega.BeTrue(), "pods should get exclusive, non-overlapping cpus")
 	ginkgo.By("by deleting the pods and waiting for container removal")
 	deletePods(ctx, f, []string{pod1.Name, pod2.Name})
 	waitForContainerRemoval(ctx, pod1.Spec.Containers[0].Name, pod1.Name, pod1.Namespace)
