@@ -373,6 +373,44 @@ func TestMetrics(t *testing.T) {
 	}
 }
 
+// TestMetricsStatFS tests that MetricsStatFS is used for memory backed volumes.
+func TestMetricsStatFS(t *testing.T) {
+	tmpDir, err := utiltesting.MkTmpdir("empty_dir_test")
+	if err != nil {
+		t.Fatalf("Can't make a tmp dir: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	plug := makePluginUnderTest(t, "kubernetes.io/empty-dir", tmpDir)
+
+	spec := &v1.Volume{
+		Name: "vol1",
+		VolumeSource: v1.VolumeSource{
+			EmptyDir: &v1.EmptyDirVolumeSource{
+				Medium: v1.StorageMediumMemory,
+			},
+		},
+	}
+	pod := &v1.Pod{ObjectMeta: metav1.ObjectMeta{UID: types.UID("poduid")}}
+	mounter, err := plug.NewMounter(volume.NewSpecFromVolume(spec), pod)
+	if err != nil {
+		t.Errorf("Failed to make a new Mounter: %v", err)
+	}
+	if mounter == nil {
+		t.Fatalf("Got a nil Mounter")
+	}
+
+	ed, ok := mounter.(*emptyDir)
+	if !ok {
+		t.Fatalf("Expected mounter to be *emptyDir")
+	}
+
+	typeStr := fmt.Sprintf("%T", ed.MetricsProvider)
+	if !strings.Contains(typeStr, "metricsStatFS") {
+		t.Errorf("Expected MetricsProvider to be metricsStatFS, got %s", typeStr)
+	}
+}
+
 func TestGetHugePagesMountOptions(t *testing.T) {
 	testCases := map[string]struct {
 		pod                      *v1.Pod

@@ -2349,6 +2349,8 @@ func (kl *Kubelet) convertToAPIContainerStatuses(ctx context.Context, pod *v1.Po
 			existingStatusMap[m.Name] = i
 		}
 
+		mountedVolumes := kl.volumeManager.GetMountedVolumesForPod(volumeutil.GetUniquePodName(pod))
+
 		for _, volume := range pod.Spec.Volumes {
 			klog.Infoln("processing volume", "volumeName", volume.Name)
 			// Only process memory-backed emptyDirs with a size limit
@@ -2365,6 +2367,14 @@ func (kl *Kubelet) convertToAPIContainerStatuses(ctx context.Context, pod *v1.Po
 				}
 				cp := volume.EmptyDir.SizeLimit.DeepCopy()
 				status.VolumeMounts[idx].VolumeStatus.AllocatedSizeLimit = &cp
+				
+				if vi, foundVol := mountedVolumes[volume.Name]; foundVol {
+					metrics, err := vi.Mounter.GetMetrics()
+					if err == nil && metrics != nil && metrics.Capacity != nil {
+						capCopy := metrics.Capacity.DeepCopy()
+						status.VolumeMounts[idx].VolumeStatus.SizeLimit = &capCopy
+					}
+				}
 			} else {
 				klog.Infoln("processing volume; case 2", "volumeName", volume.Name)
 				// CASE: Status missing -> Add it
@@ -2373,6 +2383,13 @@ func (kl *Kubelet) convertToAPIContainerStatuses(ctx context.Context, pod *v1.Po
 					VolumeStatus: &v1.VolumeStatus{
 						AllocatedSizeLimit: volume.EmptyDir.SizeLimit,
 					},
+				}
+				if vi, foundVol := mountedVolumes[volume.Name]; foundVol {
+					metrics, err := vi.Mounter.GetMetrics()
+					if err == nil && metrics != nil && metrics.Capacity != nil {
+						capCopy := metrics.Capacity.DeepCopy()
+						newMountStatus.VolumeStatus.SizeLimit = &capCopy
+					}
 				}
 				status.VolumeMounts = append(status.VolumeMounts, newMountStatus)
 				// Update map in case the same volume name appears twice (though rare in Spec)

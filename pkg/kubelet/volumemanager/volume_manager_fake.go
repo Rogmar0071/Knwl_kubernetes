@@ -33,6 +33,7 @@ type FakeVolumeManager struct {
 	unmountDelay              time.Duration
 	unmountError              error
 	volumeAttachLimitExceeded bool
+	MountedVolumes            container.VolumeMap
 }
 
 var _ VolumeManager = &FakeVolumeManager{}
@@ -78,9 +79,9 @@ func (f *FakeVolumeManager) WaitForAllPodsUnmount(ctx context.Context, pods []*v
 	}
 }
 
-// GetMountedVolumesForPod is not implemented
+// GetMountedVolumesForPod returns the mocked mounted volumes
 func (f *FakeVolumeManager) GetMountedVolumesForPod(podName types.UniquePodName) container.VolumeMap {
-	return nil
+	return f.MountedVolumes
 }
 
 // HasPossiblyMountedVolumesForPod is not implemented
