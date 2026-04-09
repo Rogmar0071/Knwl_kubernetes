@@ -39,17 +39,15 @@ func TestAllowCreateOnUpdate(t *testing.T) {
 		"leasecandidates.coordination.k8s.io",
 		"leases.coordination.k8s.io",
 
-		// Kubernetes requires RBAC resources be configurable entirely via PUT requests.
+		// Grandfathered APIs with no clear rationale:
 		"clusterrolebindings.rbac.authorization.k8s.io",
 		"clusterroles.rbac.authorization.k8s.io",
-		"rolebindings.rbac.authorization.k8s.io",
-		"roles.rbac.authorization.k8s.io",
-
-		// Grandfathered APIs with no clear rationale:
 		"endpoints",
 		"events.events.k8s.io",
 		"events",
 		"limitranges",
+		"rolebindings.rbac.authorization.k8s.io",
+		"roles.rbac.authorization.k8s.io",
 		"runtimeclasses.node.k8s.io",
 		"services",
 	)
@@ -67,7 +65,9 @@ func TestAllowCreateOnUpdate(t *testing.T) {
 }
 
 // TestGenerateName verifies that APIs honor metadata.generateName.
-// DO NOT ADD TO THE EXEMPTION LIST.
+//
+// Rationale: generateName should be provided by APIs unless new resources of that API require the name to be derived
+// from particular field values.
 func TestGenerateName(t *testing.T) {
 	exempt := sets.New(
 		// APIs with specific naming requirements that to not support generateName:
