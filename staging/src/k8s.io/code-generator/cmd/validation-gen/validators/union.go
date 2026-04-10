@@ -49,37 +49,32 @@ func init() {
 	//   - struct union: "MyStruct" (validation on the struct type)
 	//   - list union: "Pipeline.Tasks" (validation on the list field)
 	shared := map[string]unions{}
-	RegisterTypeValidator(unionTypeOrFieldValidator{shared})
-	RegisterFieldValidator(unionTypeOrFieldValidator{shared})
 	RegisterTagValidator(unionDiscriminatorTagValidator{shared})
 	RegisterTagValidator(unionMemberTagValidator{shared})
 }
 
-type unionTypeOrFieldValidator struct {
-	shared map[string]unions
-}
+func getUnionValidations(shared map[string]unions, context Context) (Validations, error) {
+	structContext := context.Parent()
 
-func (unionTypeOrFieldValidator) Init(_ Config) {}
+	// unions are keyed by ParentPath for struct fields (ScopeField), or Path for others.
+	p := structContext.Path
 
-func (unionTypeOrFieldValidator) Name() string {
-	return "unionTypeOrFieldValidator"
-}
-
-func (utfv unionTypeOrFieldValidator) GetValidations(context Context) (Validations, error) {
 	// TODO: Add support for map items once map item validation is implemented
 
 	// Extract the most concrete type possible.
-	if k := util.NonPointer(util.NativeType(context.Type)).Kind; k != types.Struct && k != types.Slice {
+	if k := util.NonPointer(util.NativeType(structContext.Type)).Kind; k != types.Struct && k != types.Slice {
 		return Validations{}, nil
 	}
 
-	unions := utfv.shared[context.Path.String()]
+	unions := shared[p.String()]
 	if len(unions) == 0 {
 		return Validations{}, nil
 	}
+	delete(shared, p.String())
 
-	return processUnionValidations(context, unions, unionVariablePrefix,
+	result, err := processUnionValidations(structContext, unions, unionVariablePrefix,
 		unionMemberTagName, unionValidator, discriminatedUnionValidator)
+	return result, err
 }
 
 const (
@@ -109,9 +104,13 @@ func (udtv unionDiscriminatorTagValidator) GetValidations(context Context, tag c
 	if err != nil {
 		return Validations{}, err
 	}
-	// This tag does not actually emit any validations, it just accumulates
-	// information. The validation is done by the unionTypeOrFieldValidator.
-	return Validations{}, nil
+	return Validations{
+		Deferred: []DeferredGen{
+			Deferred(ParentContext, func() (Validations, error) {
+				return getUnionValidations(udtv.shared, context)
+			}),
+		},
+	}, nil
 }
 
 func (udtv unionDiscriminatorTagValidator) Docs() TagDoc {
@@ -148,9 +147,13 @@ func (umtv unionMemberTagValidator) GetValidations(context Context, tag codetags
 	if err != nil {
 		return Validations{}, err
 	}
-	// This tag does not actually emit any validations, it just accumulates
-	// information. The validation is done by the unionTypeOrFieldValidator.
-	return Validations{}, nil
+	return Validations{
+		Deferred: []DeferredGen{
+			Deferred(ParentContext, func() (Validations, error) {
+				return getUnionValidations(umtv.shared, context)
+			}),
+		},
+	}, nil
 }
 
 func (umtv unionMemberTagValidator) Docs() TagDoc {
