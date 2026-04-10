@@ -109,7 +109,7 @@ func Validate_AlphaStruct(ctx context.Context, op operation.Operation, fldPath *
 				}
 				return errs
 			}},
-	})...)
+	}).MarkAlpha()...)
 	errs = append(errs, validate.Discriminated(ctx, op, fldPath, obj, oldObj, "fieldB", func(obj *AlphaStruct) *string { return obj.FieldB }, func(obj *AlphaStruct) string { return obj.D1 }, validate.DirectEqualPtr, func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj *string) field.ErrorList {
 		errs := field.ErrorList{}
 		errs = append(errs, validate.ForbiddenPointer(ctx, op, fldPath, obj, oldObj).MarkAlpha()...)
@@ -128,7 +128,7 @@ func Validate_AlphaStruct(ctx context.Context, op operation.Operation, fldPath *
 				}
 				return errs
 			}},
-	})...)
+	}).MarkAlpha()...)
 
 	// field AlphaStruct.TypeMeta has no validation
 	// field AlphaStruct.D1 has no validation
@@ -158,7 +158,7 @@ func Validate_BetaStruct(ctx context.Context, op operation.Operation, fldPath *f
 				}
 				return errs
 			}},
-	})...)
+	}).MarkBeta()...)
 	errs = append(errs, validate.Discriminated(ctx, op, fldPath, obj, oldObj, "fieldB", func(obj *BetaStruct) *string { return obj.FieldB }, func(obj *BetaStruct) string { return obj.D1 }, validate.DirectEqualPtr, func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj *string) field.ErrorList {
 		errs := field.ErrorList{}
 		errs = append(errs, validate.ForbiddenPointer(ctx, op, fldPath, obj, oldObj).MarkBeta()...)
@@ -177,7 +177,7 @@ func Validate_BetaStruct(ctx context.Context, op operation.Operation, fldPath *f
 				}
 				return errs
 			}},
-	})...)
+	}).MarkBeta()...)
 
 	// field BetaStruct.TypeMeta has no validation
 	// field BetaStruct.D1 has no validation
@@ -207,7 +207,7 @@ func Validate_CrossLevels(ctx context.Context, op operation.Operation, fldPath *
 				}
 				return errs
 			}},
-	})...)
+	}).MarkBeta()...)
 	errs = append(errs, validate.Discriminated(ctx, op, fldPath, obj, oldObj, "b", func(obj *CrossLevels) *string { return obj.B }, func(obj *CrossLevels) string { return obj.Kind }, validate.DirectEqualPtr, func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj *string) field.ErrorList {
 		errs := field.ErrorList{}
 		errs = append(errs, validate.ForbiddenPointer(ctx, op, fldPath, obj, oldObj).MarkAlpha()...)
@@ -226,7 +226,7 @@ func Validate_CrossLevels(ctx context.Context, op operation.Operation, fldPath *
 				}
 				return errs
 			}},
-	})...)
+	}).MarkBeta()...)
 
 	// field CrossLevels.TypeMeta has no validation
 	// field CrossLevels.Kind has no validation
