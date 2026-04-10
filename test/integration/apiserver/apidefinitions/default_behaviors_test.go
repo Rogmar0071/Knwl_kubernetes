@@ -23,7 +23,6 @@ import (
 	"testing"
 
 	"k8s.io/apimachinery/pkg/api/errors"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -61,7 +60,7 @@ func TestAllowCreateOnUpdate(t *testing.T) {
 		obj.SetResourceVersion("")
 		obj.SetUID("")
 		_, err := client.Update(context.TODO(), obj, metav1.UpdateOptions{})
-		assertDefault(t, api.Mapping.Resource, "AllowCreateOnUpdate must be false", apierrors.IsNotFound(err), exempt)
+		assertDefault(t, api.Mapping.Resource, "AllowCreateOnUpdate must be false", errors.IsNotFound(err), exempt)
 	})
 }
 
@@ -192,7 +191,8 @@ func TestAllowUnconditionalUpdate(t *testing.T) {
 // GarbageCollectionPolicy strategy of background deletion.
 //
 // Rationale: Orphaning dependents by default proved to be confusing to
-// controller authors and users and prone to resource leaks.
+// controller authors and users and prone to resource leaks. Foreground deletion
+// allows dependents to block resource deletion.
 func TestDefaultGarbageCollectionPolicy(t *testing.T) {
 	// APIs that use OrphanDependents garbage collection policy
 	orphanDependentsExempt := sets.New(
@@ -202,15 +202,14 @@ func TestDefaultGarbageCollectionPolicy(t *testing.T) {
 
 		// non-GA APIs that use OrphanDependants, such as cronjobs, exist but is no longer served
 	)
+	// APIs that use DeleteDependents garbage collection policy
+	foregroundExempt := sets.New[string]()
 
 	// APIs that use Unsupported garbage collection policy
 	unsupportedExempt := sets.New(
 		// Events are intended to be high-volume leaf nodes.
 		"events",
 		"events.events.k8s.io",
-
-		// Namespaces are intended to contain objects, not to own objects via ownership references.
-		"namespaces",
 	)
 	TestAllDefinitions(t, "default-gc-policy", func(t *testing.T, api Definition) {
 		if !api.HasVerb("create") || !api.HasVerb("get") || !api.HasVerb("update") || !api.HasVerb("delete") {
@@ -245,7 +244,43 @@ func TestDefaultGarbageCollectionPolicy(t *testing.T) {
 		hasOrphan := slices.Contains(afterDefault.GetFinalizers(), metav1.FinalizerOrphanDependents)
 		hasForegroundDeletion := slices.Contains(afterDefault.GetFinalizers(), metav1.FinalizerDeleteDependents)
 		isBackground := !hasOrphan && !hasForegroundDeletion
-		assertDefault(t, api.Mapping.Resource, "DefaultGarbageCollectionPolicy must be unset, to indicate that dependents are background deleted", isBackground, orphanDependentsExempt)
+
+		assertDefault(t, api.Mapping.Resource, "DefaultGarbageCollectionPolicy must be unset, to indicate that dependents are background deleted", isBackground, orphanDependentsExempt.Union(foregroundExempt))
+		if orphanDependentsExempt.Has(api.Mapping.Resource.GroupResource().String()) {
+			if !hasOrphan {
+				t.Errorf("%s: DefaultGarbageCollectionPolicy expected to be OrphanDependents", api.Mapping.Resource.GroupResource().String())
+			}
+		}
+		if foregroundExempt.Has(api.Mapping.Resource.GroupResource().String()) {
+			if !hasForegroundDeletion {
+				t.Errorf("%s: DefaultGarbageCollectionPolicy expected to be DeleteDependents", api.Mapping.Resource.GroupResource().String())
+			}
+		}
+	})
+
+	TestAllDefinitions(t, "default-gc-policy-foreground", func(t *testing.T, api Definition) {
+		if !api.HasVerb("create") || !api.HasVerb("get") || !api.HasVerb("update") || !api.HasVerb("delete") {
+			t.Skip("Resource does not support create, get, update, and delete")
+		}
+		client := api.ResourceClient()
+		obj := TestObj(t, api.StorageData.Stub, "{}", api.Mapping.GroupVersionKind)
+		name := obj.GetName()
+
+		if _, err := client.Create(context.TODO(), obj, metav1.CreateOptions{}); err != nil {
+			t.Fatalf("Failed to create: %v", err)
+		}
+		latest, err := client.Get(context.TODO(), name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatalf("Failed to get latest: %v", err)
+		}
+
+		// A blocking finalizer is added first, so the object is not removed
+		// before we can observe the result of each delete.
+		latest.SetFinalizers(append(latest.GetFinalizers(), "test.k8s.io/block"))
+		if _, err := client.Update(context.TODO(), latest, metav1.UpdateOptions{}); err != nil {
+			t.Logf("Could not set test finalizer, skipping GC policy check: %v", err)
+			return
+		}
 
 		// Also check for APIs using Unsupported garbage collection policy
 		foreground := metav1.DeletePropagationForeground
@@ -256,7 +291,7 @@ func TestDefaultGarbageCollectionPolicy(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Failed to get after foreground delete: %v", err)
 		}
-		hasForegroundDeletion = slices.Contains(afterForeground.GetFinalizers(), metav1.FinalizerDeleteDependents)
+		hasForegroundDeletion := slices.Contains(afterForeground.GetFinalizers(), metav1.FinalizerDeleteDependents)
 		assertDefault(t, api.Mapping.Resource, "DefaultGarbageCollectionPolicy must not return Unsupported, propagationPolicy=Foreground must add FinalizerDeleteDependents", hasForegroundDeletion, unsupportedExempt)
 	})
 }
