@@ -154,6 +154,7 @@ func (reg *registry) ExtractValidations(context Context, tags ...codetags.Tag) (
 	if !reg.initialized.Load() {
 		panic("registry.init() was not called")
 	}
+
 	validations, err := reg.ExtractTagValidations(context, tags...)
 	if err != nil {
 		return Validations{}, err
@@ -189,30 +190,27 @@ func (reg *registry) ExtractTagValidations(context Context, tags ...codetags.Tag
 	if !reg.initialized.Load() {
 		panic("registry.init() was not called")
 	}
-	validations := Validations{}
-	// Run tag-validators first.
-	phases := reg.sortTagsIntoPhases(tags)
-	for _, tags := range phases {
-		for _, tag := range tags {
-			tv := reg.tagValidators[tag.Name]
-			// At this point we know tv exists and is not nil due to the upfront check
-			if scopes := tv.ValidScopes(); !scopes.Has(context.Scope) {
-				return Validations{}, fmt.Errorf("tag %q cannot be specified on %s", tv.TagName(), context.Scope)
-			}
-			if err := typeCheck(tag, tv.Docs()); err != nil {
-				return Validations{}, fmt.Errorf("tag %q: %w", tv.TagName(), err)
-			}
-			if theseValidations, err := tv.GetValidations(context, tag); err != nil {
-				return Validations{}, fmt.Errorf("tag %q: %w", tv.TagName(), err)
-			} else {
-				validations.Add(theseValidations)
-			}
+	accumulatedValidations := Validations{}
+	tags = reg.sortTags(tags)
+	for _, tag := range tags {
+		tv := reg.tagValidators[tag.Name]
+		// At this point we know tv exists and is not nil due to the upfront check
+		if scopes := tv.ValidScopes(); !scopes.Has(context.Scope) {
+			return Validations{}, fmt.Errorf("tag %q cannot be specified on %s", tv.TagName(), context.Scope)
+		}
+		if err := typeCheck(tag, tv.Docs()); err != nil {
+			return Validations{}, fmt.Errorf("tag %q: %w", tv.TagName(), err)
+		}
+		if theseValidations, err := tv.GetValidations(context, tag); err != nil {
+			return Validations{}, fmt.Errorf("tag %q: %w", tv.TagName(), err)
+		} else {
+			accumulatedValidations.Add(theseValidations)
 		}
 	}
-	return validations, nil
+	return accumulatedValidations, nil
 }
 
-func (reg *registry) sortTagsIntoPhases(tags []codetags.Tag) [][]codetags.Tag {
+func (reg *registry) sortTags(tags []codetags.Tag) []codetags.Tag {
 	// First sort all tags by their name, so the final output is deterministic.
 	// It is important to do this before validations are generated.
 	//
@@ -234,22 +232,12 @@ func (reg *registry) sortTagsIntoPhases(tags []codetags.Tag) [][]codetags.Tag {
 	// are processed in order of appearance, so relative ordering is preserved.
 	sortedTags := make([]codetags.Tag, len(tags))
 	copy(sortedTags, tags)
+
 	slices.SortFunc(sortedTags, func(a, b codetags.Tag) int {
 		return cmp.Compare(a.Name, b.Name)
 	})
 
-	// Now split them into phases.
-	phase0 := []codetags.Tag{} // regular tags
-	phase1 := []codetags.Tag{} // "late" tags
-	for _, tn := range sortedTags {
-		tv := reg.tagValidators[tn.Name]
-		if _, ok := tv.(LateTagValidator); ok {
-			phase1 = append(phase1, tn)
-		} else {
-			phase0 = append(phase0, tn)
-		}
-	}
-	return [][]codetags.Tag{phase0, phase1}
+	return sortedTags
 }
 
 // Docs returns documentation for each tag in this registry.
@@ -283,8 +271,8 @@ func RegisterFieldValidator(fv FieldValidator) {
 // TagValidationExtractor represents an aggregation of validator plugins.
 type TagValidationExtractor interface {
 	// ExtractTagValidations extracts all validations associated with the given tags.
-	// Some tag validators may return empty validations and update internal state
-	// that is then used by FieldValidators.
+	// Some tag validators may update internal state and then return deferred
+	// validations.
 	ExtractTagValidations(context Context, Tags ...codetags.Tag) (Validations, error)
 }
 

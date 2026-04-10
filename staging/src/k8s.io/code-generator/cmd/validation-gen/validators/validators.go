@@ -30,17 +30,12 @@ import (
 // findable by validation-gen, a TagValidator must be registered - see
 // RegisterTagValidator.
 //
-// TagValidators are always evaluated before TypeValidators and
-// FieldValidators. In general, TagValidators should not depend on other
-// TagValidators having been run already because users might specify tags in
-// the any order. The one exception to this rule is that some TagValidators may
-// be designated as "late" validators (see LateTagValidator), which means they
-// will be run after all non-late TagValidators.
+// TagValidators should not depend on other TagValidators having been run
+// already because users might specify tags in the any order.
 //
-// No other guarantees are made about the order of execution of TagValidators
-// or LateTagValidators. Instead of relying on tag ordering, TagValidators can
-// accumulate information internally and use a TypeValidator and/or
-// FieldValidator to finish the work.
+// No other guarantees are made about the order of execution of TagValidators.
+// Instead of relying on tag ordering, TagValidators can
+// accumulate information internally and use a DeferredGen to finish the work.
 type TagValidator interface {
 	// Init initializes the implementation.  This will be called exactly once.
 	Init(cfg Config)
@@ -57,13 +52,6 @@ type TagValidator interface {
 
 	// Docs returns user-facing documentation for this tag.
 	Docs() TagDoc
-}
-
-// LateTagValidator is an optional extension to TagValidator. Any TagValidator
-// which implements this interface will be evaluated after all TagValidators
-// which do not.
-type LateTagValidator interface {
-	LateTagValidator()
 }
 
 // TypeValidator describes a validator which runs on every type definition.
@@ -87,13 +75,6 @@ type TypeValidator interface {
 
 	// GetValidations returns any validations imposed by this validator for the
 	// given context.
-	//
-	// The way gengo handles type definitions varies between structs and other
-	// types.  For struct definitions (e.g. `type Foo struct {}`), the realType
-	// is the struct itself (the Kind field will be `types.Struct`) and the
-	// parentType will be nil.  For other types (e.g. `type Bar string`), the
-	// realType will be the underlying type and the parentType will be the
-	// newly defined type (the Kind field will be `types.Alias`).
 	GetValidations(context Context) (Validations, error)
 }
 
@@ -118,13 +99,6 @@ type FieldValidator interface {
 
 	// GetValidations returns any validations imposed by this validator for the
 	// given context.
-	//
-	// The way gengo handles type definitions varies between structs and other
-	// types.  For struct definitions (e.g. `type Foo struct {}`), the realType
-	// is the struct itself (the Kind field will be `types.Struct`) and the
-	// parentType will be nil.  For other types (e.g. `type Bar string`), the
-	// realType will be the underlying type and the parentType will be the
-	// newly defined type (the Kind field will be `types.Alias`).
 	GetValidations(context Context) (Validations, error)
 }
 
@@ -227,12 +201,35 @@ type Context struct {
 	// specified). When Scope is ScopeType, this is nil.
 	ParentPath *field.Path
 
+	// ParentType provides the type of the parent of the object being validated.
+	// When Scope is ScopeField, this is the containing struct type. When Scope
+	// indicates a list-value, map-key, or map-value, this is the list or map type.
+	ParentType *types.Type
+
 	// Constants provides access to all constants of the type being
 	// validated.  Only set when Scope is ScopeType.
 	Constants []*Constant
 
 	// StabilityLevel indicates the stability on the corresponding validation.
 	StabilityLevel ValidationStabilityLevel
+}
+
+// Parent returns a new Context representing the parent context of this context.
+func (c Context) Parent() Context {
+	switch c.Scope {
+	case ScopeField:
+		c.Scope = ScopeType
+		c.Path = c.ParentPath
+		c.Type = c.ParentType
+	case ScopeListVal, ScopeMapVal, ScopeMapKey:
+		c.Scope = ScopeField
+		c.Path = c.ParentPath
+		c.Type = c.ParentType
+	default:
+		c.Path = nil
+		c.Type = nil
+	}
+	return c
 }
 
 // Constant represents a constant value.
@@ -405,6 +402,13 @@ type Validations struct {
 	// validated is opaque, and that any validations defined on it should not
 	// be emitted.
 	OpaqueValType bool
+
+	// Deferred holds a list of callbacks which will be executed after all other
+	// validation generation is complete. This allows validators to defer
+	// decision making until they have more information (e.g. about other
+	// validators). Deferred callbacks may return further deferred validations,
+	// which will be processed iteratively until exhaustion.
+	Deferred []DeferredGen
 }
 
 func (v *Validations) Empty() bool {
@@ -412,7 +416,8 @@ func (v *Validations) Empty() bool {
 }
 
 func (v *Validations) Len() int {
-	return len(v.Functions) + len(v.Variables) + len(v.Comments)
+	n := len(v.Functions) + len(v.Variables) + len(v.Comments) + len(v.Deferred)
+	return n
 }
 
 func (v *Validations) AddFunction(fn FunctionGen) {
@@ -423,6 +428,10 @@ func (v *Validations) AddVariable(vr VariableGen) {
 	v.Variables = append(v.Variables, vr)
 }
 
+func (v *Validations) AddDeferred(d DeferredGen) {
+	v.Deferred = append(v.Deferred, d)
+}
+
 func (v *Validations) AddComment(comment string) {
 	v.Comments = append(v.Comments, comment)
 }
@@ -431,9 +440,43 @@ func (v *Validations) Add(o Validations) {
 	v.Functions = append(v.Functions, o.Functions...)
 	v.Variables = append(v.Variables, o.Variables...)
 	v.Comments = append(v.Comments, o.Comments...)
+	v.Deferred = append(v.Deferred, o.Deferred...)
 	v.OpaqueType = v.OpaqueType || o.OpaqueType
 	v.OpaqueKeyType = v.OpaqueKeyType || o.OpaqueKeyType
 	v.OpaqueValType = v.OpaqueValType || o.OpaqueValType
+}
+
+// WrapFunctions applies the given wrap function to all functions in this Validations object
+// and recursively to all Deferred validations, passing the appropriate scope.
+func WrapFunctions(v Validations, wrapFn func(FunctionGen, DeferredScope) FunctionGen) Validations {
+	return wrapFunctionsWithScope(v, wrapFn, ThisContext)
+}
+
+func wrapFunctionsWithScope(v Validations, wrapFn func(FunctionGen, DeferredScope) FunctionGen, scope DeferredScope) Validations {
+	result := Validations{
+		OpaqueType:    v.OpaqueType,
+		OpaqueKeyType: v.OpaqueKeyType,
+		OpaqueValType: v.OpaqueValType,
+	}
+
+	for _, fn := range v.Functions {
+		result.AddFunction(wrapFn(fn, scope))
+	}
+
+	result.Variables = append(result.Variables, v.Variables...)
+	result.Comments = append(result.Comments, v.Comments...)
+
+	for _, d := range v.Deferred {
+		result.AddDeferred(Deferred(d.Scope, func() (Validations, error) {
+			inner, err := d.Callback()
+			if err != nil {
+				return Validations{}, err
+			}
+			return wrapFunctionsWithScope(inner, wrapFn, d.Scope), nil
+		}))
+	}
+
+	return result
 }
 
 // FunctionFlags define optional properties of a validator.  Most validators
@@ -491,6 +534,31 @@ func Function(tagName string, flags FunctionFlags, function types.Name, extraArg
 		Function: function,
 		Args:     extraArgs,
 	}
+}
+
+// DeferredScope indicates how long a validation should be deferred.
+type DeferredScope string
+
+const (
+	// ThisContext defers validation until the end of the current context (e.g. field or type).
+	ThisContext DeferredScope = "ThisContext"
+	// ParentContext defers validation until the end of the parent context (e.g. to accumulate data across fields in a struct).
+	ParentContext DeferredScope = "ParentContext"
+)
+
+// Deferred creates a DeferredGen for a given callback.
+func Deferred(scope DeferredScope, callback func() (Validations, error)) DeferredGen {
+	return DeferredGen{
+		Scope:    scope,
+		Callback: callback,
+	}
+}
+
+// DeferredGen describes a validation generation task that is deferred until
+// later.
+type DeferredGen struct {
+	Scope    DeferredScope
+	Callback func() (Validations, error)
 }
 
 // FunctionGen describes a function call that should be generated.
