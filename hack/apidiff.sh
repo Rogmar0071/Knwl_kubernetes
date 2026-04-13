@@ -337,6 +337,7 @@ compare () {
             incompatible=$(echo "$incompatible" | grep -v -E "${incompatible_filters[@]}") || true
             changes=$(echo "$changes" | head -n "$((sep-1))") || true
         fi
+        # One of these strings must contain some change.
         echo "$changes"
         if [ -n "$incompatible" ]; then
             echo "Incompatible changes:"
