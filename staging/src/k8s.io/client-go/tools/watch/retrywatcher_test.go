@@ -17,6 +17,7 @@ limitations under the License.
 package watch
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -590,10 +591,12 @@ func TestRetryWatcher(t *testing.T) {
 			var counter uint32
 			// We always count with the last watch reestablishing which is imminent but still a race.
 			// We will wait for the last watch to reestablish to avoid it.
-			err = wait.PollImmediate(10*time.Millisecond, 10*time.Second, func() (done bool, err error) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			err = wait.PollUntilContextCancel(ctx, 10*time.Millisecond, true, func(ctx context.Context) (done bool, err error) {
 				counter = atomic.LoadUint32(atomicCounter)
 				return counter == tc.watchCount, nil
 			})
+			cancel()
 			if wait.Interrupted(err) {
 				t.Errorf("expected %d watcher starts, but it has started %d times", tc.watchCount, counter)
 			} else if err != nil {
