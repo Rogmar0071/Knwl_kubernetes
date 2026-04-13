@@ -428,9 +428,7 @@ func (i *indexer) delete(key, value string, index map[string]map[string]*Element
 // TODO: Rewrite to use a cyclic buffer
 func NewSnapshotter() Snapshotter {
 	s := &storeSnapshotter{
-		snapshots: btree.New(btreeDegree, func(a, b rvSnapshot) bool {
-			return a.resourceVersion < b.resourceVersion
-		}),
+		snapshots: newSnapshotRing(0),
 	}
 	return s
 }
@@ -447,7 +445,7 @@ type Snapshotter interface {
 
 type storeSnapshotter struct {
 	mux       sync.RWMutex
-	snapshots *btree.BTree[rvSnapshot]
+	snapshots *snapshotRing
 }
 
 type rvSnapshot struct {
@@ -458,48 +456,30 @@ type rvSnapshot struct {
 func (s *storeSnapshotter) Reset() {
 	s.mux.Lock()
 	defer s.mux.Unlock()
-	s.snapshots.Clear(false)
+	s.snapshots.reset()
 }
 
 func (s *storeSnapshotter) GetLessOrEqual(rv uint64) (OrderedLister, bool) {
 	s.mux.RLock()
 	defer s.mux.RUnlock()
-
-	var result *rvSnapshot
-	s.snapshots.DescendLessOrEqual(rvSnapshot{resourceVersion: rv}, func(rvs rvSnapshot) bool {
-		result = &rvs
-		return false
-	})
-	if result == nil {
-		return nil, false
-	}
-	return result.snapshot, true
+	return s.snapshots.getLessOrEqual(rv)
 }
 
 func (s *storeSnapshotter) Add(rv uint64, indexer OrderedLister) {
 	s.mux.Lock()
 	defer s.mux.Unlock()
-	s.snapshots.ReplaceOrInsert(rvSnapshot{resourceVersion: rv, snapshot: indexer.Clone()})
+	s.snapshots.add(rvSnapshot{resourceVersion: rv, snapshot: indexer.Clone()})
 }
 
 func (s *storeSnapshotter) RemoveLess(rv uint64) {
 	s.mux.Lock()
 	defer s.mux.Unlock()
-	for s.snapshots.Len() > 0 {
-		oldest, ok := s.snapshots.Min()
-		if !ok {
-			break
-		}
-		if rv <= oldest.resourceVersion {
-			break
-		}
-		s.snapshots.DeleteMin()
-	}
+	s.snapshots.removeLess(rv)
 }
 
 func (s *storeSnapshotter) Len() int {
 	s.mux.RLock()
 	defer s.mux.RUnlock()
 
-	return s.snapshots.Len()
+	return s.snapshots.len()
 }
