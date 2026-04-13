@@ -1,5 +1,5 @@
 /*
-Copyright 2026 The Kubernetes Authors.
+Copyright The Kubernetes Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -93,7 +93,7 @@ func TestSnapshotRingRemoveLessWithWrapAround(t *testing.T) {
 	ring.removeLess(50)
 	assert.Equal(t, 2, ring.len())
 
-	snapshot, found = ring.getLessOrEqual(49)
+	_, found = ring.getLessOrEqual(49)
 	assert.False(t, found)
 
 	snapshot, found = ring.getLessOrEqual(50)
@@ -325,7 +325,7 @@ func runSnapshotterMixedWorkloadBenchmark(b *testing.B, snapshots benchmarkSnaps
 
 func newBenchmarkOrderedLister(objects int) OrderedLister {
 	store := newBtreeStore(btreeDegree)
-	for i := 0; i < objects; i++ {
+	for i := range objects {
 		key := fmt.Sprintf("pod/%09d", i)
 		value := fmt.Sprintf("value-%09d", i)
 		if err := store.Add(testStorageElement(key, value, i)); err != nil {
