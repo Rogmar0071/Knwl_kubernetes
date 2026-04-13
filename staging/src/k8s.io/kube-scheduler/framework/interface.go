@@ -309,6 +309,9 @@ type PlacementPluginScores struct {
 	Scores []PluginScore
 	// TotalScore is the total score in Scores.
 	TotalScore int64
+	// Randomizer is used to provide randomness
+	// when randomizing placements within a common score.
+	Randomizer int
 }
 
 const (
@@ -849,7 +852,7 @@ type Handle interface {
 	KubeConfig() *restclient.Config
 
 	// EventRecorder returns an event recorder.
-	EventRecorder() events.EventRecorder
+	EventRecorder() events.EventRecorderLogger
 
 	SharedInformerFactory() informers.SharedInformerFactory
 
@@ -882,7 +885,7 @@ type Handle interface {
 	// ProfileName returns the profile name associated to a profile.
 	ProfileName() string
 
-	// PodGroupManager can be used to provide workload-aware scheduling.
+	// PodGroupManager provides an interface for runtime information about pod groups from scheduler's cache.
 	PodGroupManager() PodGroupManager
 
 	// SignPod creates a PodSignature for a pod.
