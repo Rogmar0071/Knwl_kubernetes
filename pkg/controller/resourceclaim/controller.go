@@ -140,7 +140,10 @@ type Controller struct {
 	// recorder is used to record events in the API server
 	recorder record.EventRecorder
 
-	queue workqueue.TypedRateLimitingInterface[string]
+	// syncHandlerFunc runs for each item in the workqueue. It is replaced in
+	// some tests that exercise the workqueue.
+	syncHandlerFunc func(context.Context, string) error
+	queue           workqueue.TypedRateLimitingInterface[string]
 
 	// The deletedObjects cache keeps track of Pods for which we know that
 	// they have existed and have been removed. For those we can be sure
@@ -174,6 +177,11 @@ func (f controllerFeatures) String() string {
 		enabled(f.PrioritizedList),
 		enabled(f.WorkloadResourceClaims),
 	)
+}
+
+// nonRetryableError is an error for a key in the workqueue that will not be requeued.
+type nonRetryableError struct {
+	error
 }
 
 // NewController creates a ResourceClaim controller.
@@ -224,6 +232,7 @@ func newControllerWithFeatures(
 		),
 		deletedObjects: newUIDCache(maxUIDCacheEntries),
 	}
+	ec.syncHandlerFunc = ec.syncHandler
 
 	resourceclaimmetrics.RegisterMetrics(newCustomCollector(ec.claimLister, getAdminAccessMetricLabel, logger))
 
@@ -822,8 +831,12 @@ func (ec *Controller) processNextWorkItem(ctx context.Context) bool {
 	}
 	defer ec.queue.Done(key)
 
-	err := ec.syncHandler(ctx, key)
-	if err == nil {
+	err := ec.syncHandlerFunc(ctx, key)
+	_, nonRetryable := errors.AsType[nonRetryableError](err)
+	if nonRetryable {
+		runtime.HandleErrorWithContext(ctx, err, "Work item failed, will not retry", "item", key)
+	}
+	if err == nil || nonRetryable {
 		ec.queue.Forget(key)
 		return true
 	}
@@ -1617,7 +1630,7 @@ func (ec *Controller) getPodGroup(pod *v1.Pod) (*schedulingapi.PodGroup, error) 
 		// PodGroup when this feature is enabled. The controller should not
 		// create any ResourceClaims or add reservations to existing
 		// ResourceClaims if it doesn't have the full picture.
-		return nil, fmt.Errorf("unable to determine target for resource claims by Pod in PodGroup %s: %s feature is disabled", *pod.Spec.SchedulingGroup.PodGroupName, features.DRAWorkloadResourceClaims)
+		return nil, nonRetryableError{fmt.Errorf("unable to determine target for resource claims by Pod in PodGroup %s: %s feature is disabled", *pod.Spec.SchedulingGroup.PodGroupName, features.DRAWorkloadResourceClaims)}
 	}
 	return ec.podGroupLister.PodGroups(pod.Namespace).Get(*pod.Spec.SchedulingGroup.PodGroupName)
 }
