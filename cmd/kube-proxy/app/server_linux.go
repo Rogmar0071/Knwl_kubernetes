@@ -77,6 +77,14 @@ func isIPTablesBased(mode proxyconfigapi.ProxyMode) bool {
 	return mode == proxyconfigapi.ProxyModeIPTables || mode == proxyconfigapi.ProxyModeIPVS
 }
 
+// getBoolFlag is a helper to safely dereference a *bool pointer with a default value
+func getBoolFlag(b *bool, defaultValue bool) bool {
+	if b == nil {
+		return defaultValue
+	}
+	return *b
+}
+
 // platformCheckSupported is called immediately before creating the Proxier, to check
 // what IP families are supported (and whether the configuration is usable at all).
 func (s *ProxyServer) platformCheckSupported(ctx context.Context) (ipv4Supported, ipv6Supported, dualStackSupported bool, err error) {
@@ -155,6 +163,7 @@ func (s *ProxyServer) createProxier(ctx context.Context, config *proxyconfigapi.
 				s.HealthzServer,
 				config.NodePortAddresses,
 				initOnly,
+				getBoolFlag(config.IPTables.SNATNodeInternalIP, false),
 			)
 		} else {
 			// Create a single-stack proxier if and only if the node does not support dual-stack (i.e, no iptables support).
@@ -177,6 +186,7 @@ func (s *ProxyServer) createProxier(ctx context.Context, config *proxyconfigapi.
 				s.HealthzServer,
 				config.NodePortAddresses,
 				initOnly,
+				getBoolFlag(config.IPTables.SNATNodeInternalIP, false),
 			)
 		}
 
