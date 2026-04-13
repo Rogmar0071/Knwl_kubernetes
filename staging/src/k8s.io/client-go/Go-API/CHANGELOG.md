@@ -7,6 +7,23 @@ Go API changes are typically not included in the Kubernetes release notes, so
 non-breaking noteworthy Go API changes *may* be documented here if they are
 useful to know about for developers.
 
+### Expose both Discovery interfaces in Discover() result
+
+A lot of code calls Discover and passes the result on to other APIs or invokes
+a method. Exposing the new WithContext interface in a union of the old and new
+interfaces makes the new methods more discoverable (code completion, docs) and
+simplifies the transition to the new methods (no need for casting).
+
+The downside is that consumers which mock the Clientset interface may have to
+extend their Discover implementation. Consumers which embed a Clientset and
+only override other methods (a common pattern) are not affected.
+
+```
+- ./kubernetes.(*Clientset).Discovery: changed from func() k8s.io/client-go/discovery.DiscoveryInterface to func() k8s.io/client-go/discovery.DiscoveryInterfaces
+- ./kubernetes/fake.(*Clientset).Discovery: changed from func() k8s.io/client-go/discovery.DiscoveryInterface to func() k8s.io/client-go/discovery.DiscoveryInterfaces
+- ./kubernetes.Interface.Discovery: changed from func() k8s.io/client-go/discovery.DiscoveryInterface to func() k8s.io/client-go/discovery.DiscoveryInterfaces
+```
+
 ### KEP-5491: DRA: List Types for Attributes [Alpha] 
 
 See [PR #137190](https://github.com/kubernetes/kubernetes/pull/137190).
