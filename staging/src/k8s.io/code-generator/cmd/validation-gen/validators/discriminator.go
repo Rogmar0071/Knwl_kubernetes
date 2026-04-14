@@ -123,13 +123,8 @@ func (mtv *discriminatorTagValidator) GetValidations(context Context, tag codeta
 	}
 	group.discriminatorMember = context.Member
 
-	return Validations{
-		Deferred: []DeferredGen{
-			Deferred(ParentContext, func() (Validations, error) {
-				return getDiscriminatorValidations(mtv.shared, context)
-			}),
-		},
-	}, nil
+	// We don't need to do anything here since memberValidations are processed independently.
+	return Validations{}, nil
 }
 
 func (mtv *discriminatorTagValidator) Docs() TagDoc {
@@ -287,7 +282,6 @@ func getDiscriminatorValidations(shared map[string]discriminatorGroups, context 
 			}
 			continue
 		}
-
 		fieldNames := make([]string, 0, len(group.members))
 		for name := range group.members {
 			fieldNames = append(fieldNames, name)
@@ -356,8 +350,6 @@ func generateMemberFieldValidation(context Context, group *discriminatorGroup, r
 	}
 	slices.Sort(values)
 
-	discriminatorType := group.discriminatorMember.Type
-
 	// When all rules share the same stability level, the default-forbidden
 	// (which fires for unrecognized discriminator values) should also be marked
 	// with that level so its errors carry the same stability annotation.
@@ -374,6 +366,7 @@ func generateMemberFieldValidation(context Context, group *discriminatorGroup, r
 		defaultForbidden = mwf
 	}
 
+	discriminatorType := group.discriminatorMember.Type
 	var discriminatedRules []any
 	for _, val := range values {
 		wrapper := MultiWrapperFunction{
@@ -438,6 +431,10 @@ func generateMemberFieldValidation(context Context, group *discriminatorGroup, r
 		defaultForbidden,
 		rulesSlice,
 	)
+	// Stability levels are already set on the wrapped validation functions, so
+	// skip the level wrapping in the upstream. Processing the stability level
+	// in the upstream will override the stability levels of the wrapped validators.
+	fn.StabilityLevelSelfManaged = true
 	return Validations{Functions: []FunctionGen{fn}}, nil
 }
 
