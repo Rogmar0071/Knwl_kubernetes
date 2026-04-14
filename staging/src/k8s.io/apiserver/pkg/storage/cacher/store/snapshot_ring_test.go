@@ -119,7 +119,7 @@ func TestSnapshotRingEnsureCapacityAfterWrapAround(t *testing.T) {
 	ring.Add(snapshotItem{resourceVersion: 70, snapshot: fakeOrderedLister{rv: 70}})
 
 	assert.Equal(t, 5, ring.Len())
-	assert.Equal(t, 8, len(ring.buffer))
+	assert.Len(t, ring.buffer, 8)
 	assert.Equal(t, 0, ring.tail)
 	assert.Equal(t, 5, ring.head)
 
@@ -157,12 +157,12 @@ type benchmarkSnapshotter interface {
 // directory of snapshots.
 type benchmarkBTreeSnapshotter struct {
 	mux       sync.RWMutex
-	snapshots *btree.BTree[rvSnapshot]
+	snapshots *btree.BTree[snapshotItem]
 }
 
 func newBenchmarkBTreeSnapshotter() benchmarkSnapshotter {
 	return &benchmarkBTreeSnapshotter{
-		snapshots: btree.New(btreeDegree, func(a, b rvSnapshot) bool {
+		snapshots: btree.New(btreeDegree, func(a, b snapshotItem) bool {
 			return a.resourceVersion < b.resourceVersion
 		}),
 	}
@@ -178,8 +178,8 @@ func (s *benchmarkBTreeSnapshotter) GetLessOrEqual(rv uint64) (OrderedLister, bo
 	s.mux.RLock()
 	defer s.mux.RUnlock()
 
-	var result *rvSnapshot
-	s.snapshots.DescendLessOrEqual(rvSnapshot{resourceVersion: rv}, func(rvs rvSnapshot) bool {
+	var result *snapshotItem
+	s.snapshots.DescendLessOrEqual(snapshotItem{resourceVersion: rv}, func(rvs snapshotItem) bool {
 		result = &rvs
 		return false
 	})
@@ -192,7 +192,7 @@ func (s *benchmarkBTreeSnapshotter) GetLessOrEqual(rv uint64) (OrderedLister, bo
 func (s *benchmarkBTreeSnapshotter) Add(rv uint64, indexer OrderedLister) {
 	s.mux.Lock()
 	defer s.mux.Unlock()
-	s.snapshots.ReplaceOrInsert(rvSnapshot{resourceVersion: rv, snapshot: indexer.Clone()})
+	s.snapshots.ReplaceOrInsert(snapshotItem{resourceVersion: rv, snapshot: indexer.Clone()})
 }
 
 func (s *benchmarkBTreeSnapshotter) RemoveLess(rv uint64) {

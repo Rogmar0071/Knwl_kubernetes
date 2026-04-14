@@ -448,11 +448,6 @@ type storeSnapshotter struct {
 	snapshots *ringBuffer[snapshotItem]
 }
 
-type rvSnapshot struct {
-	resourceVersion uint64
-	snapshot        OrderedLister
-}
-
 func (s *storeSnapshotter) Reset() {
 	s.mux.Lock()
 	defer s.mux.Unlock()
