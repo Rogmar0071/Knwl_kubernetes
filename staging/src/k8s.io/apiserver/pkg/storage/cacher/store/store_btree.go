@@ -428,7 +428,7 @@ func (i *indexer) delete(key, value string, index map[string]map[string]*Element
 // TODO: Rewrite to use a cyclic buffer
 func NewSnapshotter() Snapshotter {
 	s := &storeSnapshotter{
-		snapshots: newSnapshotRing(0),
+		snapshots: newSnapshotStore(0),
 	}
 	return s
 }
@@ -445,7 +445,7 @@ type Snapshotter interface {
 
 type storeSnapshotter struct {
 	mux       sync.RWMutex
-	snapshots *ringBuffer[snapshotItem]
+	snapshots *snapshotStore
 }
 
 func (s *storeSnapshotter) Reset() {

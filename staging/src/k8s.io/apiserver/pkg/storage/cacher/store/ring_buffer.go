@@ -16,12 +16,10 @@ limitations under the License.
 
 package store
 
-import (
-	"fmt"
-)
-
 // ringBuffer stores entries in revision order using a circular buffer.
-// Its layout follows the ring buffer used by etcd cache.
+// Its layout follows the etcd cache ring buffer:
+// https://github.com/etcd-io/etcd/blob/main/cache/ringbuffer.go
+// TODO: Consider moving this generic implementation to k8s.io/utils
 type ringBuffer[T any] struct {
 	buffer []entry[T]
 	// head is the index immediately after the last non-empty entry in the buffer.
@@ -84,10 +82,6 @@ func (r *ringBuffer[T]) moduloIndex(index int) int {
 
 func (r *ringBuffer[T]) Len() int {
 	return r.size
-}
-
-func (r *ringBuffer[T]) Reset() {
-	r.RebaseHistory()
 }
 
 func (r *ringBuffer[T]) GetLessOrEqual(rv uint64) (T, bool) {
@@ -180,41 +174,4 @@ func (r *ringBuffer[T]) clearAll() {
 
 func (r *ringBuffer[T]) at(logicalIndex int) entry[T] {
 	return r.buffer[r.moduloIndex(r.tail+logicalIndex)]
-}
-
-// snapshotItem pairs a snapshot with the resource version used to index it.
-type snapshotItem struct {
-	resourceVersion uint64
-	snapshot        OrderedLister
-}
-
-func newSnapshotRing(initialCapacity int) *ringBuffer[snapshotItem] {
-	return newRingBuffer(initialCapacity, func(item snapshotItem) uint64 {
-		return item.resourceVersion
-	})
-}
-
-func (r *ringBuffer[T]) replaceLatest(item T) {
-	if r.size == 0 {
-		panic("ringBuffer.replaceLatest called on empty buffer")
-	}
-	r.buffer[r.moduloIndex(r.head-1)] = entry[T]{revision: r.revisionOf(item), item: item}
-}
-
-// Add appends an item while preserving non-decreasing revision order.
-func (r *ringBuffer[T]) Add(item T) {
-	itemRevision := r.revisionOf(item)
-	if r.size > 0 {
-		latestRV := r.PeekLatest()
-		switch {
-		case itemRevision < latestRV:
-			panic(fmt.Sprintf("snapshot with resourceVersion %d is older than the last snapshot with resourceVersion %d", itemRevision, latestRV))
-		case itemRevision == latestRV:
-			r.replaceLatest(item)
-			return
-		}
-	}
-
-	r.ensureCapacity(r.size + 1)
-	r.Append(item)
 }

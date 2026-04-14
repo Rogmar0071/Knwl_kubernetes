@@ -26,8 +26,8 @@ import (
 	"k8s.io/utils/third_party/forked/golang/btree"
 )
 
-func TestSnapshotRingGetLessOrEqual(t *testing.T) {
-	ring := newSnapshotRing(0)
+func TestSnapshotStoreGetLessOrEqual(t *testing.T) {
+	ring := newSnapshotStore(0)
 	ring.Add(snapshotItem{resourceVersion: 10, snapshot: fakeOrderedLister{rv: 10}})
 	ring.Add(snapshotItem{resourceVersion: 20, snapshot: fakeOrderedLister{rv: 20}})
 	ring.Add(snapshotItem{resourceVersion: 30, snapshot: fakeOrderedLister{rv: 30}})
@@ -51,8 +51,8 @@ func TestSnapshotRingGetLessOrEqual(t *testing.T) {
 	assert.Equal(t, 40, snapshot.snapshot.(fakeOrderedLister).rv)
 }
 
-func TestSnapshotRingReplaceSameResourceVersion(t *testing.T) {
-	ring := newSnapshotRing(0)
+func TestSnapshotStoreReplaceSameResourceVersion(t *testing.T) {
+	ring := newSnapshotStore(0)
 	ring.Add(snapshotItem{resourceVersion: 10, snapshot: fakeOrderedLister{rv: 1}})
 	ring.Add(snapshotItem{resourceVersion: 10, snapshot: fakeOrderedLister{rv: 2}})
 
@@ -63,8 +63,8 @@ func TestSnapshotRingReplaceSameResourceVersion(t *testing.T) {
 	assert.Equal(t, 2, snapshot.snapshot.(fakeOrderedLister).rv)
 }
 
-func TestSnapshotRingPanicsOnOlderResourceVersion(t *testing.T) {
-	ring := newSnapshotRing(0)
+func TestSnapshotStorePanicsOnOlderResourceVersion(t *testing.T) {
+	ring := newSnapshotStore(0)
 	ring.Add(snapshotItem{resourceVersion: 20, snapshot: fakeOrderedLister{rv: 20}})
 
 	assert.Panics(t, func() {
@@ -72,8 +72,8 @@ func TestSnapshotRingPanicsOnOlderResourceVersion(t *testing.T) {
 	})
 }
 
-func TestSnapshotRingRemoveLessWithWrapAround(t *testing.T) {
-	ring := newSnapshotRing(4)
+func TestSnapshotStoreRemoveLessWithWrapAround(t *testing.T) {
+	ring := newSnapshotStore(4)
 	ring.Add(snapshotItem{resourceVersion: 10, snapshot: fakeOrderedLister{rv: 10}})
 	ring.Add(snapshotItem{resourceVersion: 20, snapshot: fakeOrderedLister{rv: 20}})
 	ring.Add(snapshotItem{resourceVersion: 30, snapshot: fakeOrderedLister{rv: 30}})
@@ -106,8 +106,8 @@ func TestSnapshotRingRemoveLessWithWrapAround(t *testing.T) {
 	assert.Equal(t, 60, snapshot.snapshot.(fakeOrderedLister).rv)
 }
 
-func TestSnapshotRingEnsureCapacityAfterWrapAround(t *testing.T) {
-	ring := newSnapshotRing(4)
+func TestSnapshotStoreEnsureCapacityAfterWrapAround(t *testing.T) {
+	ring := newSnapshotStore(4)
 	ring.Add(snapshotItem{resourceVersion: 10, snapshot: fakeOrderedLister{rv: 10}})
 	ring.Add(snapshotItem{resourceVersion: 20, snapshot: fakeOrderedLister{rv: 20}})
 	ring.Add(snapshotItem{resourceVersion: 30, snapshot: fakeOrderedLister{rv: 30}})
@@ -130,8 +130,8 @@ func TestSnapshotRingEnsureCapacityAfterWrapAround(t *testing.T) {
 	}
 }
 
-func TestSnapshotRingResetClearsState(t *testing.T) {
-	ring := newSnapshotRing(2)
+func TestSnapshotStoreResetClearsState(t *testing.T) {
+	ring := newSnapshotStore(2)
 	ring.Add(snapshotItem{resourceVersion: 10, snapshot: fakeOrderedLister{rv: 10}})
 	ring.Add(snapshotItem{resourceVersion: 20, snapshot: fakeOrderedLister{rv: 20}})
 
