@@ -28,94 +28,120 @@ import (
 
 func TestSnapshotRingGetLessOrEqual(t *testing.T) {
 	ring := newSnapshotRing(0)
-	ring.add(rvSnapshot{resourceVersion: 10, snapshot: fakeOrderedLister{rv: 10}})
-	ring.add(rvSnapshot{resourceVersion: 20, snapshot: fakeOrderedLister{rv: 20}})
-	ring.add(rvSnapshot{resourceVersion: 30, snapshot: fakeOrderedLister{rv: 30}})
-	ring.add(rvSnapshot{resourceVersion: 40, snapshot: fakeOrderedLister{rv: 40}})
+	ring.Add(snapshotItem{resourceVersion: 10, snapshot: fakeOrderedLister{rv: 10}})
+	ring.Add(snapshotItem{resourceVersion: 20, snapshot: fakeOrderedLister{rv: 20}})
+	ring.Add(snapshotItem{resourceVersion: 30, snapshot: fakeOrderedLister{rv: 30}})
+	ring.Add(snapshotItem{resourceVersion: 40, snapshot: fakeOrderedLister{rv: 40}})
 
-	assert.Equal(t, 4, ring.len())
+	assert.Equal(t, 4, ring.Len())
 
-	_, found := ring.getLessOrEqual(9)
+	_, found := ring.GetLessOrEqual(9)
 	assert.False(t, found)
 
-	snapshot, found := ring.getLessOrEqual(10)
+	snapshot, found := ring.GetLessOrEqual(10)
 	assert.True(t, found)
-	assert.Equal(t, 10, snapshot.(fakeOrderedLister).rv)
+	assert.Equal(t, 10, snapshot.snapshot.(fakeOrderedLister).rv)
 
-	snapshot, found = ring.getLessOrEqual(22)
+	snapshot, found = ring.GetLessOrEqual(22)
 	assert.True(t, found)
-	assert.Equal(t, 20, snapshot.(fakeOrderedLister).rv)
+	assert.Equal(t, 20, snapshot.snapshot.(fakeOrderedLister).rv)
 
-	snapshot, found = ring.getLessOrEqual(100)
+	snapshot, found = ring.GetLessOrEqual(100)
 	assert.True(t, found)
-	assert.Equal(t, 40, snapshot.(fakeOrderedLister).rv)
+	assert.Equal(t, 40, snapshot.snapshot.(fakeOrderedLister).rv)
 }
 
 func TestSnapshotRingReplaceSameResourceVersion(t *testing.T) {
 	ring := newSnapshotRing(0)
-	ring.add(rvSnapshot{resourceVersion: 10, snapshot: fakeOrderedLister{rv: 1}})
-	ring.add(rvSnapshot{resourceVersion: 10, snapshot: fakeOrderedLister{rv: 2}})
+	ring.Add(snapshotItem{resourceVersion: 10, snapshot: fakeOrderedLister{rv: 1}})
+	ring.Add(snapshotItem{resourceVersion: 10, snapshot: fakeOrderedLister{rv: 2}})
 
-	assert.Equal(t, 1, ring.len())
+	assert.Equal(t, 1, ring.Len())
 
-	snapshot, found := ring.getLessOrEqual(10)
+	snapshot, found := ring.GetLessOrEqual(10)
 	assert.True(t, found)
-	assert.Equal(t, 2, snapshot.(fakeOrderedLister).rv)
+	assert.Equal(t, 2, snapshot.snapshot.(fakeOrderedLister).rv)
 }
 
 func TestSnapshotRingPanicsOnOlderResourceVersion(t *testing.T) {
 	ring := newSnapshotRing(0)
-	ring.add(rvSnapshot{resourceVersion: 20, snapshot: fakeOrderedLister{rv: 20}})
+	ring.Add(snapshotItem{resourceVersion: 20, snapshot: fakeOrderedLister{rv: 20}})
 
 	assert.Panics(t, func() {
-		ring.add(rvSnapshot{resourceVersion: 10, snapshot: fakeOrderedLister{rv: 10}})
+		ring.Add(snapshotItem{resourceVersion: 10, snapshot: fakeOrderedLister{rv: 10}})
 	})
 }
 
 func TestSnapshotRingRemoveLessWithWrapAround(t *testing.T) {
 	ring := newSnapshotRing(4)
-	ring.add(rvSnapshot{resourceVersion: 10, snapshot: fakeOrderedLister{rv: 10}})
-	ring.add(rvSnapshot{resourceVersion: 20, snapshot: fakeOrderedLister{rv: 20}})
-	ring.add(rvSnapshot{resourceVersion: 30, snapshot: fakeOrderedLister{rv: 30}})
-	ring.add(rvSnapshot{resourceVersion: 40, snapshot: fakeOrderedLister{rv: 40}})
+	ring.Add(snapshotItem{resourceVersion: 10, snapshot: fakeOrderedLister{rv: 10}})
+	ring.Add(snapshotItem{resourceVersion: 20, snapshot: fakeOrderedLister{rv: 20}})
+	ring.Add(snapshotItem{resourceVersion: 30, snapshot: fakeOrderedLister{rv: 30}})
+	ring.Add(snapshotItem{resourceVersion: 40, snapshot: fakeOrderedLister{rv: 40}})
 
-	ring.removeLess(30)
-	assert.Equal(t, 2, ring.len())
-	assert.Equal(t, 2, ring.head)
+	ring.RemoveLess(30)
+	assert.Equal(t, 2, ring.Len())
+	assert.Equal(t, 0, ring.head)
+	assert.Equal(t, 2, ring.tail)
 
-	ring.add(rvSnapshot{resourceVersion: 50, snapshot: fakeOrderedLister{rv: 50}})
-	ring.add(rvSnapshot{resourceVersion: 60, snapshot: fakeOrderedLister{rv: 60}})
+	ring.Add(snapshotItem{resourceVersion: 50, snapshot: fakeOrderedLister{rv: 50}})
+	ring.Add(snapshotItem{resourceVersion: 60, snapshot: fakeOrderedLister{rv: 60}})
 
-	snapshot, found := ring.getLessOrEqual(55)
+	snapshot, found := ring.GetLessOrEqual(55)
 	assert.True(t, found)
-	assert.Equal(t, 50, snapshot.(fakeOrderedLister).rv)
+	assert.Equal(t, 50, snapshot.snapshot.(fakeOrderedLister).rv)
 
-	ring.removeLess(50)
-	assert.Equal(t, 2, ring.len())
+	ring.RemoveLess(50)
+	assert.Equal(t, 2, ring.Len())
 
-	_, found = ring.getLessOrEqual(49)
+	_, found = ring.GetLessOrEqual(49)
 	assert.False(t, found)
 
-	snapshot, found = ring.getLessOrEqual(50)
+	snapshot, found = ring.GetLessOrEqual(50)
 	assert.True(t, found)
-	assert.Equal(t, 50, snapshot.(fakeOrderedLister).rv)
+	assert.Equal(t, 50, snapshot.snapshot.(fakeOrderedLister).rv)
 
-	snapshot, found = ring.getLessOrEqual(60)
+	snapshot, found = ring.GetLessOrEqual(60)
 	assert.True(t, found)
-	assert.Equal(t, 60, snapshot.(fakeOrderedLister).rv)
+	assert.Equal(t, 60, snapshot.snapshot.(fakeOrderedLister).rv)
+}
+
+func TestSnapshotRingEnsureCapacityAfterWrapAround(t *testing.T) {
+	ring := newSnapshotRing(4)
+	ring.Add(snapshotItem{resourceVersion: 10, snapshot: fakeOrderedLister{rv: 10}})
+	ring.Add(snapshotItem{resourceVersion: 20, snapshot: fakeOrderedLister{rv: 20}})
+	ring.Add(snapshotItem{resourceVersion: 30, snapshot: fakeOrderedLister{rv: 30}})
+	ring.Add(snapshotItem{resourceVersion: 40, snapshot: fakeOrderedLister{rv: 40}})
+
+	ring.RemoveLess(30)
+	ring.Add(snapshotItem{resourceVersion: 50, snapshot: fakeOrderedLister{rv: 50}})
+	ring.Add(snapshotItem{resourceVersion: 60, snapshot: fakeOrderedLister{rv: 60}})
+	ring.Add(snapshotItem{resourceVersion: 70, snapshot: fakeOrderedLister{rv: 70}})
+
+	assert.Equal(t, 5, ring.Len())
+	assert.Equal(t, 8, len(ring.buffer))
+	assert.Equal(t, 0, ring.tail)
+	assert.Equal(t, 5, ring.head)
+
+	for _, rv := range []int{30, 40, 50, 60, 70} {
+		snapshot, found := ring.GetLessOrEqual(uint64(rv))
+		assert.True(t, found)
+		assert.Equal(t, rv, snapshot.snapshot.(fakeOrderedLister).rv)
+	}
 }
 
 func TestSnapshotRingResetClearsState(t *testing.T) {
 	ring := newSnapshotRing(2)
-	ring.add(rvSnapshot{resourceVersion: 10, snapshot: fakeOrderedLister{rv: 10}})
-	ring.add(rvSnapshot{resourceVersion: 20, snapshot: fakeOrderedLister{rv: 20}})
+	ring.Add(snapshotItem{resourceVersion: 10, snapshot: fakeOrderedLister{rv: 10}})
+	ring.Add(snapshotItem{resourceVersion: 20, snapshot: fakeOrderedLister{rv: 20}})
 
-	ring.reset()
+	ring.Reset()
 
-	assert.Equal(t, 0, ring.len())
+	assert.Equal(t, 0, ring.Len())
 	assert.Equal(t, 0, ring.head)
-	for _, item := range ring.data {
-		assert.Equal(t, rvSnapshot{}, item)
+	assert.Equal(t, 0, ring.tail)
+	for _, item := range ring.buffer {
+		assert.Equal(t, entry[snapshotItem]{}, item)
 	}
 }
 

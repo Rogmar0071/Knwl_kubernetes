@@ -445,7 +445,7 @@ type Snapshotter interface {
 
 type storeSnapshotter struct {
 	mux       sync.RWMutex
-	snapshots *snapshotRing
+	snapshots *ringBuffer[snapshotItem]
 }
 
 type rvSnapshot struct {
@@ -456,30 +456,34 @@ type rvSnapshot struct {
 func (s *storeSnapshotter) Reset() {
 	s.mux.Lock()
 	defer s.mux.Unlock()
-	s.snapshots.reset()
+	s.snapshots.Reset()
 }
 
 func (s *storeSnapshotter) GetLessOrEqual(rv uint64) (OrderedLister, bool) {
 	s.mux.RLock()
 	defer s.mux.RUnlock()
-	return s.snapshots.getLessOrEqual(rv)
+	item, found := s.snapshots.GetLessOrEqual(rv)
+	if !found {
+		return nil, false
+	}
+	return item.snapshot, true
 }
 
 func (s *storeSnapshotter) Add(rv uint64, indexer OrderedLister) {
 	s.mux.Lock()
 	defer s.mux.Unlock()
-	s.snapshots.add(rvSnapshot{resourceVersion: rv, snapshot: indexer.Clone()})
+	s.snapshots.Add(snapshotItem{resourceVersion: rv, snapshot: indexer.Clone()})
 }
 
 func (s *storeSnapshotter) RemoveLess(rv uint64) {
 	s.mux.Lock()
 	defer s.mux.Unlock()
-	s.snapshots.removeLess(rv)
+	s.snapshots.RemoveLess(rv)
 }
 
 func (s *storeSnapshotter) Len() int {
 	s.mux.RLock()
 	defer s.mux.RUnlock()
 
-	return s.snapshots.len()
+	return s.snapshots.Len()
 }
