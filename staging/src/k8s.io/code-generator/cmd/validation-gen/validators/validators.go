@@ -53,6 +53,7 @@ type TagValidator interface {
 	// Docs returns user-facing documentation for this tag.
 	Docs() TagDoc
 }
+
 // Config carries optional configuration information for use by validators.
 type Config struct {
 	// GengoContext provides gengo's generator Context.  This allows validators
