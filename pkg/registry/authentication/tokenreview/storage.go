@@ -90,17 +90,19 @@ func (r *REST) Create(ctx context.Context, obj runtime.Object, createValidation 
 		return tokenReview, nil
 	}
 
-	// create a header that contains nothing but the token
-	fakeReq := &http.Request{Header: http.Header{}}
-	fakeReq.Header.Add("Authorization", "Bearer "+tokenReview.Spec.Token)
-
 	auds := tokenReview.Spec.Audiences
 	if len(auds) == 0 {
 		auds = r.apiAudiences
 	}
+	reqCtx := ctx
 	if len(auds) > 0 {
-		fakeReq = fakeReq.WithContext(authenticator.WithAudiences(fakeReq.Context(), auds))
+		reqCtx = authenticator.WithAudiences(reqCtx, auds)
 	}
+
+	// Create a request that preserves the caller's deadline/cancellation while
+	// carrying the token and optional audience information to the authenticator.
+	fakeReq := (&http.Request{Header: http.Header{}}).WithContext(reqCtx)
+	fakeReq.Header.Add("Authorization", "Bearer "+tokenReview.Spec.Token)
 
 	resp, ok, err := r.tokenAuthenticator.AuthenticateRequest(fakeReq)
 	tokenReview.Status.Authenticated = ok
