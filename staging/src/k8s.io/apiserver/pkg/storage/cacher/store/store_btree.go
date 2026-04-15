@@ -428,7 +428,9 @@ func (i *indexer) delete(key, value string, index map[string]map[string]*Element
 // TODO: Rewrite to use a cyclic buffer
 func NewSnapshotter() Snapshotter {
 	s := &storeSnapshotter{
-		snapshots: newSnapshotStore(0),
+		snapshots: newRingBuffer(0, func(item snapshotItem) uint64 {
+			return item.resourceVersion
+		}),
 	}
 	return s
 }
@@ -443,15 +445,21 @@ type Snapshotter interface {
 	Len() int
 }
 
+// snapshotItem pairs a snapshot with the resource version used to index it.
+type snapshotItem struct {
+	resourceVersion uint64
+	snapshot        OrderedLister
+}
+
 type storeSnapshotter struct {
 	mux       sync.RWMutex
-	snapshots *snapshotStore
+	snapshots *ringBuffer[snapshotItem]
 }
 
 func (s *storeSnapshotter) Reset() {
 	s.mux.Lock()
 	defer s.mux.Unlock()
-	s.snapshots.Reset()
+	s.snapshots.RebaseHistory()
 }
 
 func (s *storeSnapshotter) GetLessOrEqual(rv uint64) (OrderedLister, bool) {
@@ -467,7 +475,14 @@ func (s *storeSnapshotter) GetLessOrEqual(rv uint64) (OrderedLister, bool) {
 func (s *storeSnapshotter) Add(rv uint64, indexer OrderedLister) {
 	s.mux.Lock()
 	defer s.mux.Unlock()
-	s.snapshots.Add(snapshotItem{resourceVersion: rv, snapshot: indexer.Clone()})
+	if s.snapshots.Len() > 0 {
+		latestRV := s.snapshots.PeekLatest()
+		if rv < latestRV {
+			panic(fmt.Sprintf("snapshot with resourceVersion %d is older than the last snapshot with resourceVersion %d", rv, latestRV))
+		}
+	}
+	s.snapshots.ensureCapacity(s.snapshots.Len() + 1)
+	s.snapshots.Append(snapshotItem{resourceVersion: rv, snapshot: indexer.Clone()})
 }
 
 func (s *storeSnapshotter) RemoveLess(rv uint64) {
