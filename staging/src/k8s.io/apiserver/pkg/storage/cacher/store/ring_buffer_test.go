@@ -76,6 +76,35 @@ func TestRingBufferPeekLatest(t *testing.T) {
 	}
 }
 
+func TestRingBufferReplaceLatest(t *testing.T) {
+	t.Run("replace latest item", func(t *testing.T) {
+		rb := newTestRingBuffer(4, 10, 20, 30)
+
+		rb.ReplaceLatest(testRingItem{revision: 25})
+
+		assert.Equal(t, 3, rb.Len())
+		assert.Equal(t, uint64(25), rb.PeekLatest())
+
+		item, found := rb.GetLessOrEqual(25)
+		assert.True(t, found)
+		assert.Equal(t, uint64(25), item.revision)
+
+		item, found = rb.GetLessOrEqual(100)
+		assert.True(t, found)
+		assert.Equal(t, uint64(25), item.revision)
+	})
+
+	t.Run("replace latest on empty buffer panics", func(t *testing.T) {
+		rb := newRingBuffer(1, func(item testRingItem) uint64 {
+			return item.revision
+		})
+
+		assert.PanicsWithValue(t, "ringBuffer.ReplaceLatest called on empty buffer", func() {
+			rb.ReplaceLatest(testRingItem{revision: 1})
+		})
+	})
+}
+
 func TestRingBufferGetLessOrEqual(t *testing.T) {
 	tests := []struct {
 		name      string

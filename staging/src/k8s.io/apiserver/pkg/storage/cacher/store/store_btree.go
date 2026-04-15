@@ -475,14 +475,19 @@ func (s *storeSnapshotter) GetLessOrEqual(rv uint64) (OrderedLister, bool) {
 func (s *storeSnapshotter) Add(rv uint64, indexer OrderedLister) {
 	s.mux.Lock()
 	defer s.mux.Unlock()
+	item := snapshotItem{resourceVersion: rv, snapshot: indexer.Clone()}
 	if s.snapshots.Len() > 0 {
 		latestRV := s.snapshots.PeekLatest()
 		if rv < latestRV {
 			panic(fmt.Sprintf("snapshot with resourceVersion %d is older than the last snapshot with resourceVersion %d", rv, latestRV))
 		}
+		if rv == latestRV {
+			s.snapshots.ReplaceLatest(item)
+			return
+		}
 	}
 	s.snapshots.ensureCapacity(s.snapshots.Len() + 1)
-	s.snapshots.Append(snapshotItem{resourceVersion: rv, snapshot: indexer.Clone()})
+	s.snapshots.Append(item)
 }
 
 func (s *storeSnapshotter) RemoveLess(rv uint64) {

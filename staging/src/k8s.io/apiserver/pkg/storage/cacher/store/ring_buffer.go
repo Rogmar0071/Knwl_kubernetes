@@ -60,6 +60,13 @@ func (r *ringBuffer[T]) Append(item T) {
 	r.head = (r.head + 1) % len(r.buffer)
 }
 
+func (r *ringBuffer[T]) ReplaceLatest(item T) {
+	if r.size == 0 {
+		panic("ringBuffer.ReplaceLatest called on empty buffer")
+	}
+	r.buffer[r.moduloIndex(r.head-1)] = entry[T]{revision: r.revisionOf(item), item: item}
+}
+
 func (r *ringBuffer[T]) full() bool {
 	return r.size == len(r.buffer)
 }
