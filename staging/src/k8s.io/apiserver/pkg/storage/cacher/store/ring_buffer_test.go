@@ -78,12 +78,12 @@ func TestRingBufferPeekLatest(t *testing.T) {
 
 func TestRingBufferGetLessOrEqual(t *testing.T) {
 	tests := []struct {
-		name        string
-		capacity    int
-		revisions   []uint64
-		target      uint64
-		wantFound   bool
-		wantRev     uint64
+		name      string
+		capacity  int
+		revisions []uint64
+		target    uint64
+		wantFound bool
+		wantRev   uint64
 	}{
 		{
 			name:      "empty buffer",
