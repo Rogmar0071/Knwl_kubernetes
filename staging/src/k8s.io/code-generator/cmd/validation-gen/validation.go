@@ -527,6 +527,34 @@ func (td *typeDiscoverer) discoverType(t *types.Type, fldPath *field.Path) (*typ
 		}
 	}
 
+	// These are validations that could not be fully resolved during tag extraction
+	// (e.g., because they need to wrap inner validations or depend on the full
+	// type graph being discovered). We resolve them iteratively because a
+	// deferred validation may yield further deferred validations.
+	deferred := thisNode.typeValidations.Deferred
+	thisNode.typeValidations.Deferred = nil
+	for len(deferred) > 0 {
+		var nextDeferred []validators.DeferredGen
+		for _, def := range deferred {
+			res, err := def.Callback()
+			if err != nil {
+				return nil, err
+			}
+			if len(res.Deferred) > 0 {
+				nextDeferred = append(nextDeferred, res.Deferred...)
+				res.Deferred = nil
+			}
+			// Deferred validations can originate from fields with ParentContext scope (e.g., UnionValidations)
+			// or from validations on type definitions with ThisContext scope (e.g., eachVal on a slice type).
+			if def.Scope == validators.ThisContext || def.Scope == validators.ParentContext {
+				thisNode.typeValidations.Add(res)
+			} else {
+				return nil, fmt.Errorf("unexpected scope %v", def.Scope)
+			}
+		}
+		deferred = nextDeferred
+	}
+
 	return thisNode, nil
 }
 
@@ -636,6 +664,7 @@ func (td *typeDiscoverer) discoverStruct(thisNode *typeNode, fldPath *field.Path
 			Path:       childPath,
 			Member:     &memb,
 			ParentPath: fldPath,
+			ParentType: thisNode.valueType,
 		}
 
 		tags, err := td.validator.ExtractTags(context, memb.CommentLines)
@@ -779,6 +808,36 @@ func (td *typeDiscoverer) discoverStruct(thisNode *typeNode, fldPath *field.Path
 		}
 
 		fields = append(fields, child)
+	}
+
+	for _, child := range fields {
+		// Process deferred validations for the field. Similar to type-level
+		// deferred validations, these are resolved iteratively until no more
+		// deferred validations are produced.
+		deferred := child.fieldValidations.Deferred
+		child.fieldValidations.Deferred = nil
+		for len(deferred) > 0 {
+			var nextDeferred []validators.DeferredGen
+			for _, def := range deferred {
+				res, err := def.Callback()
+				if err != nil {
+					return err
+				}
+				if len(res.Deferred) > 0 {
+					nextDeferred = append(nextDeferred, res.Deferred...)
+					res.Deferred = nil
+				}
+				switch def.Scope {
+				case validators.ThisContext:
+					child.fieldValidations.Add(res)
+				case validators.ParentContext:
+					thisNode.typeValidations.Add(res)
+				default:
+					return fmt.Errorf("unexpected scope %v", def.Scope)
+				}
+			}
+			deferred = nextDeferred
+		}
 	}
 
 	thisNode.fields = fields
