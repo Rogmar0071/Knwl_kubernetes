@@ -30,6 +30,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -281,7 +282,11 @@ func makeMounts(logger klog.Logger, pod *v1.Pod, podDir string, container *v1.Co
 	mounts := []kubecontainer.Mount{}
 	var cleanupActions []func()
 	cleanupAction := func() {
-		for _, fn := range cleanupActions {
+		// we run the cleanup actions in reverse order, so that if there are multiple actions,
+		// they are undone in opposite order that they were done in.
+		// For example, if we create a subPath directory and then prepare it, we want to undo the
+		// preparation before deleting the directory.
+		for _, fn := range slices.Backward(cleanupActions) {
 			fn()
 		}
 	}
@@ -373,6 +378,9 @@ func makeMounts(logger klog.Logger, pod *v1.Pod, podDir string, container *v1.Co
 					ContainerName:    container.Name,
 				})
 				if subpathCleanup != nil {
+					// Put the new cleanup action at the end of the list, similar to pushing it onto a stack.
+					// This ensures that it will be run before the cleanup action for the volume itself, which will
+					// delete the entire volume path and all subpaths.
 					cleanupActions = append(cleanupActions, subpathCleanup)
 				}
 				if err != nil {

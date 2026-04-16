@@ -1,5 +1,5 @@
 /*
-Copyright 2024 The Kubernetes Authors.
+Copyright The Kubernetes Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -23,7 +23,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -38,10 +37,10 @@ import (
 // was called. This is used to verify that makeMounts accumulates all
 // cleanup actions rather than overwriting them.
 type trackingSubpath struct {
-	cleanupCalls    atomic.Int32
-	prepareCount    int
-	prepareErrorAt  int // 0-indexed; -1 means no error
-	safeMakeDirErr  error
+	cleanupCalls   atomic.Int32
+	prepareCount   int
+	prepareErrorAt int // 0-indexed; -1 means no error
+	safeMakeDirErr error
 }
 
 func (ts *trackingSubpath) PrepareSafeSubpath(sub subpath.Subpath) (string, func(), error) {
@@ -80,11 +79,11 @@ func TestMakemountsSubpathCleanupAccumulation(t *testing.T) {
 	require.NoError(t, os.MkdirAll(sub3, 0755))
 
 	tests := []struct {
-		name              string
-		volumeMounts      []v1.VolumeMount
-		expectedCleanups  int32
-		expectError       bool
-		prepareErrorAt    int
+		name             string
+		volumeMounts     []v1.VolumeMount
+		expectedCleanups int32
+		expectError      bool
+		prepareErrorAt   int
 	}{
 		{
 			name: "multiple subpath mounts all get cleanup called",
@@ -166,16 +165,16 @@ func TestMakemountsSubpathCleanupAccumulation(t *testing.T) {
 			_, cleanupAction, err := makeMounts(logger, &pod, podDir, &container, "fakepod", "", []string{""}, podVolumes, fhu, tracker, nil, false, nil)
 
 			if tc.expectError {
-				assert.Error(t, err)
+				require.Error(t, err)
 			} else {
-				assert.NoError(t, err)
+				require.NoError(t, err)
 			}
 
 			// Call the cleanup action returned by makeMounts
-			assert.NotNil(t, cleanupAction, "cleanupAction should never be nil")
+			require.NotNil(t, cleanupAction, "cleanupAction should never be nil")
 			cleanupAction()
 
-			assert.Equal(t, tc.expectedCleanups, tracker.cleanupCalls.Load(),
+			require.Equal(t, tc.expectedCleanups, tracker.cleanupCalls.Load(),
 				"expected %d cleanup calls but got %d", tc.expectedCleanups, tracker.cleanupCalls.Load())
 		})
 	}
