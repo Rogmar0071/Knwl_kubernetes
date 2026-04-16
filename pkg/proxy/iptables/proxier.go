@@ -42,6 +42,7 @@ import (
 	"k8s.io/kubernetes/pkg/proxy"
 	"k8s.io/kubernetes/pkg/proxy/conntrack"
 	"k8s.io/kubernetes/pkg/proxy/healthcheck"
+	"k8s.io/kubernetes/pkg/proxy/localnodeportproxy"
 	"k8s.io/kubernetes/pkg/proxy/metaproxier"
 	"k8s.io/kubernetes/pkg/proxy/metrics"
 	"k8s.io/kubernetes/pkg/proxy/runner"
@@ -206,6 +207,10 @@ type Proxier struct {
 
 	// nfAcctCounters can be used to determine if a counter exist in the nfacct subsystem.
 	nfAcctCounters map[string]bool
+
+	// localhostNodePortProxy handles userspace proxying of NodePorts on localhost
+	// when kernel-space iptables cannot (IPv6, or IPv4 with route_localnet disabled).
+	localhostNodePortProxy *localnodeportproxy.LocalNodePortProxy
 }
 
 // Proxier implements proxy.Provider
@@ -303,6 +308,12 @@ func NewProxier(ctx context.Context,
 			metrics.IPTablesCTStateInvalidDroppedNFAcctCounter: false,
 			metrics.LocalhostNodePortAcceptedNFAcctCounter:     false,
 		},
+	}
+
+	// When kernel-space iptables cannot handle localhost NodePort traffic
+	// fall back to a userspace proxy on loopback.
+	if !localhostNodePorts && nodePortAddresses.ContainsLoopback() {
+		proxier.localhostNodePortProxy = localnodeportproxy.NewLocalNodePortProxy(ipFamily, logger)
 	}
 
 	logger.V(2).Info("Iptables sync params", "minSyncPeriod", minSyncPeriod, "syncPeriod", syncPeriod, "maxSyncPeriod", proxyutil.FullSyncPeriod)
@@ -1289,8 +1300,8 @@ func (proxier *Proxier) syncProxyRules() (retryError error) {
 	// other service portal rules.
 	if proxier.nodePortAddresses.MatchAll() {
 		destinations := []string{"-m", "addrtype", "--dst-type", "LOCAL"}
-		// Block localhost nodePorts if they are not supported. (For IPv6 they never
-		// work, and for IPv4 they only work if we previously set `route_localnet`.)
+		// Exclude localhost from iptables NodePort rules when the userspace
+		// localhostNodePortProxy handles it instead (IPv6, or IPv4 without route_localnet).
 		if isIPv6 {
 			destinations = append(destinations, "!", "-d", "::1/128")
 		} else if !proxier.localhostNodePorts {
@@ -1309,8 +1320,9 @@ func (proxier *Proxier) syncProxyRules() (retryError error) {
 		}
 		for _, ip := range nodeIPs {
 			if ip.IsLoopback() {
-				if isIPv6 {
-					proxier.logger.Error(nil, "--nodeport-addresses includes localhost but localhost NodePorts are not supported on IPv6", "address", ip.String())
+				if proxier.localhostNodePortProxy != nil {
+					// Localhost NodePort traffic is handled by the
+					// userspace localhostNodePortProxy, not iptables rules.
 					continue
 				} else if !proxier.localhostNodePorts {
 					proxier.logger.Error(nil, "--nodeport-addresses includes localhost but --iptables-localhost-nodeports=false was passed", "address", ip.String())
@@ -1432,6 +1444,11 @@ func (proxier *Proxier) syncProxyRules() (retryError error) {
 	}
 	if err := proxier.serviceHealthServer.SyncEndpoints(proxier.endpointsMap.LocalReadyEndpoints()); err != nil {
 		proxier.logger.Error(err, "Error syncing healthcheck endpoints")
+	}
+
+	if proxier.localhostNodePortProxy != nil {
+		proxier.localhostNodePortProxy.SyncNodePorts(
+			localnodeportproxy.BuildDesiredNodePorts(proxier.svcPortMap, proxier.endpointsMap, proxier.nodeName, proxier.topologyLabels))
 	}
 
 	if endpointUpdateResult.ConntrackCleanupRequired {
