@@ -309,21 +309,22 @@ func (dsw *desiredStateOfWorld) AddPodToVolume(
 	}
 	logger.V(4).Info("expected volume SELinux label context", "volume", volumeSpec.Name(), "label", seLinuxFileLabel)
 
-	if _, volumeExists := dsw.volumesToMount[volumeName]; !volumeExists {
-		var sizeLimit *resource.Quantity
-		if volumeSpec.Volume != nil {
-			if util.IsLocalEphemeralVolume(*volumeSpec.Volume) {
-				podLimits := resourcehelper.PodLimits(pod, resourcehelper.PodResourcesOptions{})
-				ephemeralStorageLimit := podLimits[v1.ResourceEphemeralStorage]
-				sizeLimit = resource.NewQuantity(ephemeralStorageLimit.Value(), resource.BinarySI)
-				if volumeSpec.Volume.EmptyDir != nil &&
-					volumeSpec.Volume.EmptyDir.SizeLimit != nil &&
-					volumeSpec.Volume.EmptyDir.SizeLimit.Value() > 0 &&
-					(sizeLimit.Value() == 0 || volumeSpec.Volume.EmptyDir.SizeLimit.Value() < sizeLimit.Value()) {
-					sizeLimit = resource.NewQuantity(volumeSpec.Volume.EmptyDir.SizeLimit.Value(), resource.BinarySI)
-				}
+	var sizeLimit *resource.Quantity
+	if volumeSpec.Volume != nil {
+		if util.IsLocalEphemeralVolume(*volumeSpec.Volume) {
+			podLimits := resourcehelper.PodLimits(pod, resourcehelper.PodResourcesOptions{})
+			ephemeralStorageLimit := podLimits[v1.ResourceEphemeralStorage]
+			sizeLimit = resource.NewQuantity(ephemeralStorageLimit.Value(), resource.BinarySI)
+			if volumeSpec.Volume.EmptyDir != nil &&
+				volumeSpec.Volume.EmptyDir.SizeLimit != nil &&
+				volumeSpec.Volume.EmptyDir.SizeLimit.Value() > 0 &&
+				(sizeLimit.Value() == 0 || volumeSpec.Volume.EmptyDir.SizeLimit.Value() < sizeLimit.Value()) {
+				sizeLimit = resource.NewQuantity(volumeSpec.Volume.EmptyDir.SizeLimit.Value(), resource.BinarySI)
 			}
 		}
+	}
+
+	if _, volumeExists := dsw.volumesToMount[volumeName]; !volumeExists {
 		effectiveSELinuxMountLabel := seLinuxFileLabel
 		if !util.VolumeSupportsSELinuxMount(volumeSpec) {
 			// Clear SELinux label for the volume with unsupported access modes.
@@ -352,6 +353,11 @@ func (dsw *desiredStateOfWorld) AddPodToVolume(
 				vmt.persistentVolumeSize = pvCapCopy
 			}
 		}
+		dsw.volumesToMount[volumeName] = vmt
+	} else {
+		// Update desired size limit for existing volume
+		vmt := dsw.volumesToMount[volumeName]
+		vmt.desiredSizeLimit = sizeLimit
 		dsw.volumesToMount[volumeName] = vmt
 	}
 

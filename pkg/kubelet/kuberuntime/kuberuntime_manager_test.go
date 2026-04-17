@@ -5385,6 +5385,109 @@ func TestIsPodResizeInProgress(t *testing.T) {
 	}
 }
 
+func TestIsPodResizeInProgress_Volumes(t *testing.T) {
+	tests := []struct {
+		name            string
+		podVolumes      []v1.Volume
+		volumeStatuses  []v1.VolumeMountStatus
+		expectHasResize bool
+	}{
+		{
+			name:            "no volumes",
+			expectHasResize: false,
+		},
+		{
+			name: "memory emptyDir no resize",
+			podVolumes: []v1.Volume{{
+				Name: "vol1",
+				VolumeSource: v1.VolumeSource{
+					EmptyDir: &v1.EmptyDirVolumeSource{
+						Medium:    v1.StorageMediumMemory,
+						SizeLimit: resource.NewQuantity(100, resource.DecimalSI),
+					},
+				},
+			}},
+			volumeStatuses: []v1.VolumeMountStatus{{
+				Name: "vol1",
+				VolumeStatus: &v1.VolumeStatus{
+					AllocatedSizeLimit: resource.NewQuantity(100, resource.DecimalSI),
+					SizeLimit:          resource.NewQuantity(100, resource.DecimalSI),
+				},
+			}},
+			expectHasResize: false,
+		},
+		{
+			name: "memory emptyDir resize in progress",
+			podVolumes: []v1.Volume{{
+				Name: "vol1",
+				VolumeSource: v1.VolumeSource{
+					EmptyDir: &v1.EmptyDirVolumeSource{
+						Medium:    v1.StorageMediumMemory,
+						SizeLimit: resource.NewQuantity(200, resource.DecimalSI),
+					},
+				},
+			}},
+			volumeStatuses: []v1.VolumeMountStatus{{
+				Name: "vol1",
+				VolumeStatus: &v1.VolumeStatus{
+					AllocatedSizeLimit: resource.NewQuantity(200, resource.DecimalSI),
+					SizeLimit:          resource.NewQuantity(100, resource.DecimalSI),
+				},
+			}},
+			expectHasResize: true,
+		},
+		{
+			name: "non-memory emptyDir ignored",
+			podVolumes: []v1.Volume{{
+				Name: "vol1",
+				VolumeSource: v1.VolumeSource{
+					EmptyDir: &v1.EmptyDirVolumeSource{
+						SizeLimit: resource.NewQuantity(200, resource.DecimalSI),
+					},
+				},
+			}},
+			volumeStatuses: []v1.VolumeMountStatus{{
+				Name: "vol1",
+				VolumeStatus: &v1.VolumeStatus{
+					AllocatedSizeLimit: resource.NewQuantity(200, resource.DecimalSI),
+					SizeLimit:          resource.NewQuantity(100, resource.DecimalSI),
+				},
+			}},
+			expectHasResize: false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			tCtx := ktesting.Init(t)
+			_, _, m, err := createTestRuntimeManager(tCtx)
+			require.NoError(t, err)
+
+			pod := &v1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "test-pod",
+					UID:  "12345",
+				},
+				Spec: v1.PodSpec{
+					Volumes: test.podVolumes,
+				},
+				Status: v1.PodStatus{
+					ContainerStatuses: []v1.ContainerStatus{{
+						VolumeMounts: test.volumeStatuses,
+					}},
+				},
+			}
+			podStatus := &kubecontainer.PodStatus{
+				ID:   pod.UID,
+				Name: pod.Name,
+			}
+
+			resizeInProgress := m.IsPodResizeInProgress(pod, podStatus)
+			assert.Equal(t, test.expectHasResize, resizeInProgress)
+		})
+	}
+}
+
 func TestDoBackOff(t *testing.T) {
 	fakeClock := testingclock.NewFakeClock(time.Now())
 	tests := []struct {

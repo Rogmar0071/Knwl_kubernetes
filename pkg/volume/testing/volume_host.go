@@ -32,6 +32,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/informers"
@@ -208,6 +209,10 @@ func (f *fakeVolumeHost) GetNodeLabels() (map[string]string, error) {
 
 func (f *fakeVolumeHost) GetNodeName() types.NodeName {
 	return types.NodeName(f.nodeName)
+}
+
+func (f *fakeVolumeHost) GetAllocatedSizeLimit(volName string) (*resource.Quantity, error) {
+	return nil, nil
 }
 
 func (f *fakeVolumeHost) GetEventRecorder() record.EventRecorder {

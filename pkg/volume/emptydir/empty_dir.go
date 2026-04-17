@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"k8s.io/kubernetes/pkg/features"
 	"k8s.io/kubernetes/pkg/kubelet/util/swap"
@@ -97,8 +98,9 @@ func (plugin *emptyDirPlugin) CanSupport(spec *volume.Spec) bool {
 }
 
 func (plugin *emptyDirPlugin) RequiresRemount(spec *volume.Spec) bool {
-	return false
+	return spec.Volume != nil && spec.Volume.EmptyDir != nil && spec.Volume.EmptyDir.Medium == v1.StorageMediumMemory
 }
+
 
 func (plugin *emptyDirPlugin) SupportsMountOption() bool {
 	return false
@@ -153,6 +155,13 @@ func (plugin *emptyDirPlugin) newMounterInternal(spec *volume.Spec, pod *v1.Pod,
 			sizeLimit = calculateEmptyDirMemorySize(nodeAllocatable.Memory(), spec, pod)
 		}
 	}
+	var metricsProvider volume.MetricsProvider
+	if medium == v1.StorageMediumMemory || v1helper.IsHugePageMedium(medium) {
+		metricsProvider = volume.NewMetricsStatFS(getPath(pod.UID, spec.Name(), plugin.host))
+	} else {
+		metricsProvider = volume.NewMetricsDu(getPath(pod.UID, spec.Name(), plugin.host))
+	}
+
 	return &emptyDir{
 		pod:             pod,
 		volName:         spec.Name(),
@@ -161,7 +170,7 @@ func (plugin *emptyDirPlugin) newMounterInternal(spec *volume.Spec, pod *v1.Pod,
 		mounter:         mounter,
 		mountDetector:   mountDetector,
 		plugin:          plugin,
-		MetricsProvider: volume.NewMetricsDu(getPath(pod.UID, spec.Name(), plugin.host)),
+		MetricsProvider: metricsProvider,
 	}, nil
 }
 
@@ -226,6 +235,18 @@ func (ed *emptyDir) GetAttributes() volume.Attributes {
 	}
 }
 
+func (ed *emptyDir) getSizeLimit() *resource.Quantity {
+	if ed.pod == nil || ed.plugin == nil || ed.plugin.host == nil {
+		return ed.sizeLimit
+	}
+	uniqueName := fmt.Sprintf("kubernetes.io/empty-dir/%s/%s", ed.pod.UID, ed.volName)
+	allocatedSize, err := ed.plugin.host.GetAllocatedSizeLimit(uniqueName)
+	if err != nil || allocatedSize == nil {
+		return ed.sizeLimit
+	}
+	return allocatedSize
+}
+
 // SetUp creates new directory.
 func (ed *emptyDir) SetUp(mounterArgs volume.MounterArgs) error {
 	return ed.SetUpAt(ed.GetPath(), mounterArgs)
@@ -240,6 +261,8 @@ func (ed *emptyDir) SetUpAt(dir string, mounterArgs volume.MounterArgs) error {
 		return err
 	}
 
+
+
 	// If the plugin readiness file is present for this volume, and the
 	// storage medium is the default, then the volume is ready.  If the
 	// medium is memory, and a mountpoint is present, then the volume is
@@ -247,6 +270,41 @@ func (ed *emptyDir) SetUpAt(dir string, mounterArgs volume.MounterArgs) error {
 	readyDir := ed.getMetaDir()
 	if volumeutil.IsReady(readyDir) {
 		if ed.medium == v1.StorageMediumMemory && !notMnt {
+			// Check if size update is needed
+			// TODO: Make sure this is comparing allocated and actual
+			// and not spec and actual
+			mountPoints, err := ed.mounter.List()
+			if err == nil {
+				var currentSize *resource.Quantity
+				for _, mp := range mountPoints {
+					if mp.Path == dir {
+						for _, option := range mp.Opts {
+							if strings.HasPrefix(option, "size=") {
+								sizeStr := strings.TrimPrefix(option, "size=")
+								q, err := resource.ParseQuantity(sizeStr)
+								if err == nil {
+									currentSize = &q
+									break
+								}
+							}
+						}
+						break
+					}
+				}
+
+				sizeChanged := false
+				sizeLimit := ed.getSizeLimit()
+				if currentSize == nil && sizeLimit != nil && !sizeLimit.IsZero() {
+					sizeChanged = true
+				} else if currentSize != nil && sizeLimit != nil && currentSize.Value() != sizeLimit.Value() {
+					sizeChanged = true
+				}
+
+				if sizeChanged {
+					klog.V(3).Infof("pod %v: resizing tmpfs for volume %v", ed.pod.UID, ed.volName)
+					return ed.setupTmpfs(dir)
+				}
+			}
 			return nil
 		} else if ed.medium == v1.StorageMediumDefault {
 			// Further check dir exists
@@ -328,13 +386,13 @@ func (ed *emptyDir) setupTmpfs(dir string) error {
 	if err != nil {
 		return err
 	}
+
+	options := ed.generateTmpfsMountOptions(swap.IsTmpfsNoswapOptionSupported(ed.mounter, ed.plugin.host.GetPluginDir(emptyDirPluginName)))
 	// If the directory is a mountpoint with medium memory, there is no
 	// work to do since we are already in the desired state.
 	if isMnt && medium == v1.StorageMediumMemory {
-		return nil
+		options = append(options, "remount")
 	}
-
-	options := ed.generateTmpfsMountOptions(swap.IsTmpfsNoswapOptionSupported(ed.mounter, ed.plugin.host.GetPluginDir(emptyDirPluginName)))
 
 	klog.V(3).Infof("pod %v: mounting tmpfs for volume %v", ed.pod.UID, ed.volName)
 	return ed.mounter.MountSensitiveWithoutSystemd("tmpfs", dir, "tmpfs", options, nil)
@@ -573,8 +631,9 @@ func getVolumeSource(spec *volume.Spec) (*v1.EmptyDirVolumeSource, bool) {
 
 func (ed *emptyDir) generateTmpfsMountOptions(noswapSupported bool) (options []string) {
 	// Linux system default is 50% of capacity.
-	if ed.sizeLimit != nil && ed.sizeLimit.Value() > 0 {
-		options = append(options, fmt.Sprintf("size=%d", ed.sizeLimit.Value()))
+	sizeLimit := ed.getSizeLimit()
+	if sizeLimit != nil && sizeLimit.Value() > 0 {
+		options = append(options, fmt.Sprintf("size=%d", sizeLimit.Value()))
 	}
 
 	if noswapSupported {

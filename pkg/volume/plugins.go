@@ -416,6 +416,8 @@ type VolumeHost interface {
 
 	// Returns an interface that should be used to execute subpath operations
 	GetSubpather() subpath.Interface
+
+	GetAllocatedSizeLimit(volName string) (*resource.Quantity, error)
 }
 
 // VolumePluginMgr tracks registered plugins.

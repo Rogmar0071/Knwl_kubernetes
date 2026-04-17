@@ -47,6 +47,7 @@ import (
 	core "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/record"
 	featuregatetesting "k8s.io/component-base/featuregate/testing"
+	"k8s.io/kubernetes/pkg/kubelet/volumemanager"
 	"k8s.io/component-base/metrics/testutil"
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 	"k8s.io/cri-streaming/pkg/streaming/portforward"
@@ -61,6 +62,7 @@ import (
 	"k8s.io/kubernetes/pkg/kubelet/secret"
 	kubetypes "k8s.io/kubernetes/pkg/kubelet/types"
 	"k8s.io/kubernetes/pkg/volume"
+	volumetest "k8s.io/kubernetes/pkg/volume/testing"
 	"k8s.io/kubernetes/test/utils/ktesting"
 	netutils "k8s.io/utils/net"
 	"k8s.io/utils/ptr"
@@ -4403,6 +4405,92 @@ func TestConvertToAPIContainerStatusesWithImageVolumeDigest(t *testing.T) {
 			}
 		})
 	}
+}
+
+type metricsFakeVolume struct {
+	volumetest.FakeVolume
+	capacity resource.Quantity
+}
+
+func (m *metricsFakeVolume) GetMetrics() (*volume.Metrics, error) {
+	return &volume.Metrics{
+		Capacity: &m.capacity,
+	}, nil
+}
+
+func TestConvertToAPIContainerStatuses_VolumeStatus(t *testing.T) {
+	tCtx := ktesting.Init(t)
+	
+	pod := &v1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "my-pod",
+			UID:  "12345",
+		},
+		Spec: v1.PodSpec{
+			Volumes: []v1.Volume{{
+				Name: "vol1",
+				VolumeSource: v1.VolumeSource{
+					EmptyDir: &v1.EmptyDirVolumeSource{
+						Medium:    v1.StorageMediumMemory,
+						SizeLimit: resource.NewQuantity(200, resource.DecimalSI),
+					},
+				},
+			}},
+			Containers: []v1.Container{{
+				Name: "containerA",
+				VolumeMounts: []v1.VolumeMount{{
+					Name:      "vol1",
+					MountPath: "/data",
+				}},
+			}},
+		},
+	}
+
+	currentStatus := &kubecontainer.PodStatus{
+		ContainerStatuses: []*kubecontainer.Status{{
+			Name:  "containerA",
+			State: kubecontainer.ContainerStateRunning,
+		}},
+	}
+
+	testKubelet := newTestKubelet(t, false /* controllerAttachDetachEnabled */)
+	defer testKubelet.Cleanup()
+	kl := testKubelet.kubelet
+
+	// Mock VolumeManager
+	fakeVM := &volumemanager.FakeVolumeManager{
+		MountedVolumes: kubecontainer.VolumeMap{
+			"vol1": kubecontainer.VolumeInfo{
+				Mounter: &metricsFakeVolume{
+					capacity: *resource.NewQuantity(100, resource.DecimalSI),
+				},
+			},
+		},
+	}
+	kl.volumeManager = fakeVM
+
+	containerStatuses := kl.convertToAPIContainerStatuses(
+		tCtx,
+		pod,
+		currentStatus,
+		nil,
+		pod.Spec.Containers,
+		nil,
+		false,
+		false,
+		false,
+	)
+
+	require.Len(t, containerStatuses, 1)
+	status := containerStatuses[0]
+	require.Len(t, status.VolumeMounts, 1)
+	vmStatus := status.VolumeMounts[0]
+	assert.Equal(t, "vol1", vmStatus.Name)
+	require.NotNil(t, vmStatus.VolumeStatus)
+	require.NotNil(t, vmStatus.VolumeStatus.AllocatedSizeLimit)
+	assert.Equal(t, int64(200), vmStatus.VolumeStatus.AllocatedSizeLimit.Value())
+	require.NotNil(t, vmStatus.VolumeStatus.SizeLimit)
+	assert.Equal(t, int64(100), vmStatus.VolumeStatus.SizeLimit.Value())
 }
 
 func Test_generateAPIPodStatus(t *testing.T) {

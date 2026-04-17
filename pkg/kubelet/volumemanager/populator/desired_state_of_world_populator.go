@@ -111,7 +111,7 @@ func NewDesiredStateOfWorldPopulator(
 		desiredStateOfWorld: desiredStateOfWorld,
 		actualStateOfWorld:  actualStateOfWorld,
 		pods: processedPods{
-			processedPods: make(map[volumetypes.UniquePodName]bool)},
+			processedPods: make(map[volumetypes.UniquePodName]string)},
 		hasAddedPods:             false,
 		hasAddedPodsLock:         sync.RWMutex{},
 		csiMigratedPluginManager: csiMigratedPluginManager,
@@ -136,7 +136,7 @@ type desiredStateOfWorldPopulator struct {
 }
 
 type processedPods struct {
-	processedPods map[volumetypes.UniquePodName]bool
+	processedPods map[volumetypes.UniquePodName]string
 	sync.RWMutex
 }
 
@@ -280,7 +280,7 @@ func (dswp *desiredStateOfWorldPopulator) processPodVolumes(ctx context.Context,
 
 	logger := klog.FromContext(ctx)
 	uniquePodName := util.GetUniquePodName(pod)
-	if dswp.podPreviouslyProcessed(uniquePodName) {
+	if dswp.podPreviouslyProcessed(uniquePodName, pod.ResourceVersion) {
 		return
 	}
 
@@ -321,7 +321,7 @@ func (dswp *desiredStateOfWorldPopulator) processPodVolumes(ctx context.Context,
 
 	// some of the volume additions may have failed, should not mark this pod as fully processed
 	if allVolumesAdded {
-		dswp.markPodProcessed(uniquePodName)
+		dswp.markPodProcessed(uniquePodName, pod.ResourceVersion)
 		// New pod has been synced. Re-mount all volumes that need it
 		// (e.g. DownwardAPI)
 		dswp.actualStateOfWorld.MarkRemountRequired(logger, uniquePodName)
@@ -332,7 +332,7 @@ func (dswp *desiredStateOfWorldPopulator) processPodVolumes(ctx context.Context,
 		// may not have been reprocessed successfully this round, we still mark it as processed to avoid
 		// processing it at a very high frequency. The pod will be reprocessed when volume manager calls
 		// ReprocessPod() which is triggered by SyncPod.
-		dswp.markPodProcessed(uniquePodName)
+		dswp.markPodProcessed(uniquePodName, pod.ResourceVersion)
 	}
 
 }
@@ -376,18 +376,22 @@ func (dswp *desiredStateOfWorldPopulator) checkVolumeFSResize(
 // been processed/reprocessed by the populator. Otherwise, the volumes for this pod need to
 // be reprocessed.
 func (dswp *desiredStateOfWorldPopulator) podPreviouslyProcessed(
-	podName volumetypes.UniquePodName) bool {
+	podName volumetypes.UniquePodName, resourceVersion string) bool {
 	dswp.pods.RLock()
 	defer dswp.pods.RUnlock()
 
-	return dswp.pods.processedPods[podName]
+	v, ok := dswp.pods.processedPods[podName]
+	if !ok {
+		return false
+	}
+	return v == resourceVersion
 }
 
 // markPodProcessingFailed marks the specified pod from processedPods as false to indicate that it failed processing
 func (dswp *desiredStateOfWorldPopulator) markPodProcessingFailed(
 	podName volumetypes.UniquePodName) {
 	dswp.pods.Lock()
-	dswp.pods.processedPods[podName] = false
+	delete(dswp.pods.processedPods, podName)
 	dswp.pods.Unlock()
 }
 
@@ -404,11 +408,11 @@ func (dswp *desiredStateOfWorldPopulator) podHasBeenSeenOnce(
 // markPodProcessed records that the volumes for the specified pod have been
 // processed by the populator
 func (dswp *desiredStateOfWorldPopulator) markPodProcessed(
-	podName volumetypes.UniquePodName) {
+	podName volumetypes.UniquePodName, resourceVersion string) {
 	dswp.pods.Lock()
 	defer dswp.pods.Unlock()
 
-	dswp.pods.processedPods[podName] = true
+	dswp.pods.processedPods[podName] = resourceVersion
 }
 
 // deleteProcessedPod removes the specified pod from processedPods

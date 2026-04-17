@@ -462,6 +462,8 @@ func (m *manager) GetPodStatus(uid types.UID) (v1.PodStatus, bool) {
 }
 
 func (m *manager) SetPodStatus(logger klog.Logger, pod *v1.Pod, status v1.PodStatus) (v1.PodStatus, bool) {
+
+	klog.Infoln("pod status update for pod", klog.KObj(pod), "status", status)
 	var notification *podStatusNotification
 	defer func() {
 		if notification != nil {
