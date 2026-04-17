@@ -56,17 +56,22 @@ type watchEmbeddedEncoder struct {
 	tableOptions *metav1.TableOptions
 	scope        *RequestScope
 
+	// excludeManagedFields indicates that metadata.managedFields should be
+	// stripped from objects before serialization.
+	excludeManagedFields bool
+
 	// identifier of the encoder, computed lazily
 	identifier runtime.Identifier
 }
 
-func newWatchEmbeddedEncoder(ctx context.Context, encoder runtime.Encoder, target *schema.GroupVersionKind, tableOptions *metav1.TableOptions, scope *RequestScope) *watchEmbeddedEncoder {
+func newWatchEmbeddedEncoder(ctx context.Context, encoder runtime.Encoder, target *schema.GroupVersionKind, tableOptions *metav1.TableOptions, scope *RequestScope, excludeManagedFields bool) *watchEmbeddedEncoder {
 	return &watchEmbeddedEncoder{
-		encoder:      encoder,
-		ctx:          ctx,
-		target:       target,
-		tableOptions: tableOptions,
-		scope:        scope,
+		encoder:              encoder,
+		ctx:                  ctx,
+		target:               target,
+		tableOptions:         tableOptions,
+		scope:                scope,
+		excludeManagedFields: excludeManagedFields,
 	}
 }
 
@@ -79,6 +84,12 @@ func (e *watchEmbeddedEncoder) Encode(obj runtime.Object, w io.Writer) error {
 }
 
 func (e *watchEmbeddedEncoder) doEncode(obj runtime.Object, w io.Writer) error {
+	if e.excludeManagedFields {
+		if accessor, err := meta.Accessor(obj); err == nil {
+			accessor.SetManagedFields(nil)
+		}
+	}
+
 	result, err := doTransformObject(e.ctx, obj, e.tableOptions, e.target, e.scope)
 	if err != nil {
 		utilruntime.HandleError(fmt.Errorf("failed to transform object %v: %v", reflect.TypeOf(obj), err))
@@ -107,25 +118,29 @@ func (e *watchEmbeddedEncoder) Identifier() runtime.Identifier {
 }
 
 type watchEmbeddedEncoderIdentifier struct {
-	Name      string              `json:"name,omitempty"`
-	Encoder   string              `json:"encoder,omitempty"`
-	Target    string              `json:"target,omitempty"`
-	Options   metav1.TableOptions `json:"options,omitempty"`
-	NoHeaders bool                `json:"noHeaders,omitempty"`
+	Name                 string              `json:"name,omitempty"`
+	Encoder              string              `json:"encoder,omitempty"`
+	Target               string              `json:"target,omitempty"`
+	Options              metav1.TableOptions `json:"options,omitempty"`
+	NoHeaders            bool                `json:"noHeaders,omitempty"`
+	ExcludeManagedFields bool                `json:"excludeManagedFields,omitempty"`
 }
 
 func (e *watchEmbeddedEncoder) embeddedIdentifier() runtime.Identifier {
-	if e.target == nil {
-		// If no conversion is performed, we effective only use
-		// the embedded identifier.
+	if e.target == nil && !e.excludeManagedFields {
+		// If no conversion is performed and no field exclusions,
+		// we effectively only use the embedded identifier.
 		return e.encoder.Identifier()
 	}
 	identifier := watchEmbeddedEncoderIdentifier{
-		Name:    "watch-embedded",
-		Encoder: string(e.encoder.Identifier()),
-		Target:  e.target.String(),
+		Name:                 "watch-embedded",
+		Encoder:              string(e.encoder.Identifier()),
+		ExcludeManagedFields: e.excludeManagedFields,
 	}
-	if e.target.Kind == "Table" && e.tableOptions != nil {
+	if e.target != nil {
+		identifier.Target = e.target.String()
+	}
+	if e.target != nil && e.target.Kind == "Table" && e.tableOptions != nil {
 		identifier.Options = *e.tableOptions
 		identifier.NoHeaders = e.tableOptions.NoHeaders
 	}

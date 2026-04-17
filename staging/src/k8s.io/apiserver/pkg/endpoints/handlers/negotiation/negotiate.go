@@ -171,6 +171,10 @@ type MediaTypeOptions struct {
 	// profile controls the discovery profile (e.g., "local" for local (non peer-aggregated) discovery)
 	Profile string
 
+	// excludeManagedFields is true if the client requests that metadata.managedFields
+	// be excluded from the response representation via Accept: ...;drop=metadata.managedFields
+	ExcludeManagedFields bool
+
 	// unrecognized is a list of all unrecognized keys
 	Unrecognized []string
 
@@ -233,6 +237,12 @@ func acceptMediaTypeOptions(params map[string]string, accepts *runtime.Serialize
 		// controls the discovery profile (eg local vs peer-aggregated)
 		case "profile":
 			options.Profile = v
+
+		// if specified, the server should exclude the named field from the response
+		case "drop":
+			if v == "metadata.managedFields" && utilfeature.DefaultFeatureGate.Enabled(features.WatchManagedFieldsOptOut) {
+				options.ExcludeManagedFields = true
+			}
 
 		default:
 			options.Unrecognized = append(options.Unrecognized, k)

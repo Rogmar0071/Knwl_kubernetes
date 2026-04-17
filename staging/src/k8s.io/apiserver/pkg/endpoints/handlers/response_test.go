@@ -168,6 +168,7 @@ func TestCacheableObject(t *testing.T) {
 					Namer:          &mockNamer{},
 					TableConvertor: tableConvertor,
 				},
+				false,
 			)
 
 			err := watchEncoder.Encode(test.object, nil)
