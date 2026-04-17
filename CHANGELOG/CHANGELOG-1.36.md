@@ -459,6 +459,7 @@ name | architectures
 ### Feature
 
 - A new gRPC service is added to the Kubelet that provides information about pods running on the node. ([#134627](https://github.com/kubernetes/kubernetes/pull/134627), [@briansonnenberg](https://github.com/briansonnenberg)) [SIG Node and Testing]
+- Add a new `+k8s:pattern=<regex>` declarative validation tag that validates a string field matches the specified regular expression pattern, corresponding to the OpenAPI/JSON Schema `pattern` keyword. The tag is restricted to string types, validates the regex at code generation time, compiles the regexp once as a package-level variable for performance, and a `Pattern` runtime validation function is added to `k8s.io/apimachinery/pkg/api/validate`. ([#138116](https://github.com/kubernetes/kubernetes/pull/138116), [@sAchin-680](https://github.com/sAchin-680)) [SIG API Machinery]
 - Add alpha metrics tracking the resource version the cache layer of an informer is at. ([#137419](https://github.com/kubernetes/kubernetes/pull/137419), [@michaelasp](https://github.com/michaelasp)) [SIG API Machinery, Architecture, Instrumentation and Testing]
 - Add the `timezone` field to the cronjob describe output. ([#136663](https://github.com/kubernetes/kubernetes/pull/136663), [@kfess](https://github.com/kfess)) [SIG CLI]
 - Add the ability for statefulset controller to read its own pod and pvc writes ([#137254](https://github.com/kubernetes/kubernetes/pull/137254), [@michaelasp](https://github.com/michaelasp)) [SIG Apps]
