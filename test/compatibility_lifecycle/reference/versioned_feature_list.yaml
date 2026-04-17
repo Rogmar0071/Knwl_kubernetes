@@ -799,6 +799,12 @@
     lockToDefault: false
     preRelease: Alpha
     version: "1.16"
+- name: HugepageAwareEviction
+  versionedSpecs:
+  - default: true
+    lockToDefault: false
+    preRelease: Beta
+    version: "1.36"
 - name: ImageMaximumGCAge
   versionedSpecs:
   - default: false

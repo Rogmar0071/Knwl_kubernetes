@@ -423,6 +423,12 @@ const (
 	// Allows setting any FQDN as the pod's hostname
 	HostnameOverride featuregate.Feature = "HostnameOverride"
 
+	// owner: @jingczhang
+	//
+	// Subtracts hugepage capacity from memory.available so the eviction signal
+	// reflects actual regular-memory availability.
+	HugepageAwareEviction featuregate.Feature = "HugepageAwareEviction"
+
 	// owner: @haircommander
 	// kep: http://kep.k8s.io/4210
 	// ImageMaximumGCAge enables the Kubelet configuration field of the same name, allowing an admin
@@ -1509,6 +1515,10 @@ var defaultVersionedKubernetesFeatureGates = map[featuregate.Feature]featuregate
 		{Version: version.MustParse("1.35"), Default: true, PreRelease: featuregate.Beta},
 	},
 
+	HugepageAwareEviction: {
+		{Version: version.MustParse("1.36"), Default: true, PreRelease: featuregate.Beta},
+	},
+
 	ImageMaximumGCAge: {
 		{Version: version.MustParse("1.29"), Default: false, PreRelease: featuregate.Alpha},
 		{Version: version.MustParse("1.30"), Default: true, PreRelease: featuregate.Beta},
@@ -2495,6 +2505,8 @@ var defaultKubernetesFeatureGateDependencies = map[featuregate.Feature][]feature
 	HPAScaleToZero: {},
 
 	HostnameOverride: {},
+
+	HugepageAwareEviction: {},
 
 	ImageMaximumGCAge: {},
 
