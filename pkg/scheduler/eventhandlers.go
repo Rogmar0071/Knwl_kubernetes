@@ -308,6 +308,7 @@ func (sched *Scheduler) updatePodInSchedulingQueue(oldPod, newPod *v1.Pod) {
 		if newPod.DeletionTimestamp != nil && oldPod.DeletionTimestamp == nil {
 			// Assumed pod deletion has started. We should handle that differently,
 			// because we can't update such pod in any structure directly.
+			sched.Cache.RemovePodGroupMember(newPod)
 			sched.handleAssumedPodDeletion(newPod)
 		}
 		return

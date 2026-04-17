@@ -955,6 +955,7 @@ func TestUpdatePod(t *testing.T) {
 	scheduledPodGroupMember := st.MakePod().Name("pod1").Namespace("ns1").UID("pgpod1").Node("node1").SchedulerName("supported-scheduler").PodGroupName("pg1").Obj()
 	scheduledPodGroupMemberWithLabels := st.MakePod().Name("pod1").Namespace("ns1").UID("pgpod1").Labels(map[string]string{"foo": "bar"}).ResourceVersion("2").Node("node1").SchedulerName("supported-scheduler").PodGroupName("pg1").Obj()
 	scheduledPodGroupMemberWithOtherNode := st.MakePod().Name("pod1").Namespace("ns1").UID("pgpod1").Node("node2").SchedulerName("supported-scheduler").PodGroupName("pg1").Obj()
+	podGroupMemberWithDeletionTimestamp := st.MakePod().Name("pod1").Namespace("ns1").UID("pgpod1").Terminating().ResourceVersion("2").SchedulerName("supported-scheduler").PodGroupName("pg1").Obj()
 
 	tests := []struct {
 		name                             string
@@ -967,6 +968,7 @@ func TestUpdatePod(t *testing.T) {
 		expectInPodGroupStateUnscheduled bool
 		expectInPodGroupStateAssumed     bool
 		expectInPodGroupStateAssigned    bool
+		expectPodGroupStateDeleted       bool
 	}{
 		{
 			name:          "update unscheduled pod",
@@ -1087,6 +1089,14 @@ func TestUpdatePod(t *testing.T) {
 			genericWorkloadEnabled:        true,
 			expectInPodGroupStateAssigned: true,
 		},
+		{
+			name:                       "delete assumed pod group member with deletion timestamp",
+			oldPod:                     unscheduledPodGroupMember,
+			assumedPod:                 scheduledPodGroupMember,
+			newPod:                     podGroupMemberWithDeletionTimestamp,
+			genericWorkloadEnabled:     true,
+			expectPodGroupStateDeleted: true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1158,9 +1168,9 @@ func TestUpdatePod(t *testing.T) {
 			}
 			pgs, err := sched.Cache.PodGroupStates().Get(tt.oldPod.Namespace, *tt.oldPod.Spec.SchedulingGroup.PodGroupName)
 
-			if !tt.genericWorkloadEnabled {
+			if !tt.genericWorkloadEnabled || tt.expectPodGroupStateDeleted {
 				if err == nil {
-					t.Errorf("Expected no pod group state to exist when GenericWorkload is disabled, but found one")
+					t.Errorf("Expected pod group state to not exist, but it still exists")
 				}
 				return
 			}
