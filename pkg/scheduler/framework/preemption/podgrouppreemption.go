@@ -71,7 +71,10 @@ func (ev *PodGroupEvaluator) Preempt(ctx context.Context, pg *schedulingapi.PodG
 	if err != nil {
 		return fwk.AsStatus(fmt.Errorf("failed to list node infos: %w", err))
 	}
-	domain := newDomainForWorkloadPreemption(allNodes, ev.podGroupLister, "cluster-domain")
+	domain, err := newDomainForWorkloadPreemption(ev.Handle.SnapshotSharedLister(), ev.podGroupLister, allNodes, "cluster-domain")
+	if err != nil {
+		return fwk.AsStatus(fmt.Errorf("failed to create domain: %w", err))
+	}
 	preemptor := newPodGroupPreemptor(pg, pods)
 	pdbs, err := getPodDisruptionBudgets(ev.pdbLister)
 	if err != nil {
@@ -91,7 +94,7 @@ func (ev *PodGroupEvaluator) Preempt(ctx context.Context, pg *schedulingapi.PodG
 func (ev *PodGroupEvaluator) selectVictimsOnDomain(
 	ctx context.Context,
 	preemptor *podGroupPreemptor,
-	domain *domain,
+	domain Domain,
 	pdbs []*policy.PodDisruptionBudget,
 	podGroupSchedulingFunc func(context.Context) *fwk.Status) (*extenderv1.Victims, *fwk.Status) {
 	logger := klog.FromContext(ctx)
@@ -109,7 +112,7 @@ func (ev *PodGroupEvaluator) selectVictimsOnDomain(
 
 	// Compared to the default preemption algorithm do not run the runPreFilterExtensionRemovePod
 	// or runPreFilterExtensionAddPod as pod group scheduling does prefilter anyway.
-	removePods := func(v *victim) error {
+	removePods := func(v DomainVictim) error {
 		for _, pi := range v.Pods() {
 			nodeInfo := nameToNode[pi.GetPod().Spec.NodeName]
 			if err := nodeInfo.RemovePod(logger, pi.GetPod()); err != nil {
@@ -119,7 +122,7 @@ func (ev *PodGroupEvaluator) selectVictimsOnDomain(
 
 		return nil
 	}
-	addPods := func(v *victim) error {
+	addPods := func(v DomainVictim) error {
 		for _, pi := range v.Pods() {
 			nodeInfo := nameToNode[pi.GetPod().Spec.NodeName]
 			nodeInfo.AddPodInfo(pi)
@@ -128,7 +131,7 @@ func (ev *PodGroupEvaluator) selectVictimsOnDomain(
 		return nil
 	}
 
-	var potentialVictims []*victim
+	var potentialVictims []DomainVictim
 	allPossiblyAffectedVictims := domain.GetAllPossibleVictims()
 	for _, victim := range allPossiblyAffectedVictims {
 		if ev.isPreemptionAllowed(victim, preemptor) {
@@ -169,7 +172,7 @@ func (ev *PodGroupEvaluator) selectVictimsOnDomain(
 	violatingVictims, nonViolatingVictims := filterVictimsWithPDBViolation(potentialVictims, pdbs)
 	numViolatingVictim := 0
 
-	reprieveVictim := func(v *victim) (bool, error) {
+	reprieveVictim := func(v DomainVictim) (bool, error) {
 		if err := addPods(v); err != nil {
 			return false, err
 		}
@@ -194,7 +197,7 @@ func (ev *PodGroupEvaluator) selectVictimsOnDomain(
 	// Try to reprieve as many pods as possible. We first try to reprieve the PDB
 	// violating victims and then other non-violating ones. In both cases, we start
 	// from the highest importance victims.
-	var victimsToPreempt []*victim
+	var victimsToPreempt []DomainVictim
 	for _, v := range violatingVictims {
 		if fits, err := reprieveVictim(v); err != nil {
 			return nil, fwk.AsStatus(err)
@@ -229,7 +232,7 @@ func (ev *PodGroupEvaluator) selectVictimsOnDomain(
 }
 
 // isPreemptionAllowed returns whether the victim residing on nodeInfo can be preempted by the preemptor
-func (ev *PodGroupEvaluator) isPreemptionAllowed(victim *victim, preemptor *podGroupPreemptor) bool {
+func (ev *PodGroupEvaluator) isPreemptionAllowed(victim Victim, preemptor *podGroupPreemptor) bool {
 	// The victim must have lower priority than the preemptor.
 	return victim.Priority() < preemptor.Priority()
 }
@@ -266,7 +269,7 @@ func (ev *PodGroupEvaluator) preemptorEligibleToPreemptOthers(_ context.Context,
 //  5. Start Time (Tie-breaker for PodGroups):
 //     If sizes are equal, the group that started earlier (has the oldest pod)
 //     is more important.
-func moreImportantVictim(vi1, vi2 *victim) bool {
+func moreImportantVictim(vi1, vi2 Victim) bool {
 	if vi1.Priority() != vi2.Priority() {
 		return vi1.Priority() > vi2.Priority()
 	}
