@@ -18,6 +18,7 @@ package filesystem
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/fsnotify/fsnotify"
 )
@@ -65,7 +66,7 @@ func (w *fsnotifyWatcher) Init(eventHandler FSEventHandler, errorHandler FSError
 	var err error
 	w.watcher, err = fsnotify.NewWatcher()
 	if err != nil {
-		return err
+		return fmt.Errorf("error initializing watcher: %w", err)
 	}
 
 	w.eventHandler = eventHandler
