@@ -16,7 +16,14 @@
 
 # This script analyzes API changes between specified revisions this repository.
 # It uses the apidiff tool to detect differences, reports incompatible changes, and optionally
-# builds downstream projects to assess the impact of those changes. 
+# builds downstream projects to assess the impact of those changes.
+#
+# Any directory with a Go-API/CHANGELOG file must have incompatible documented
+# in that file, otherwise the script fails with an error. If there are only
+# compatible changes or all incompatible changes are documented, the script
+# returns success.
+
+CHANGELOG="Go-API/CHANGELOG.md"
 
 usage () {
   cat <<EOF >&2
@@ -30,7 +37,14 @@ Usage: $0 [-r <revision>] [directory ...]"
                   staging repo. May be given more than once. Must be an
                   absolute path.
                   WARNING: this will modify the go.mod in that directory.
+   -u             Update ${CHANGELOG} files if incompatible changes are found.
+   -m             When enabled, -t must be used and must be given a merge commit
+                  for a GitHub pull request. The diff is then calculated for
+                  the merged branch. When updating the changelog, populates
+                  the new changelog section with information about the pull request.
+                  -r is ignored.
    [directory]:   Check one or more specific directory instead of everything.
+
 EOF
   exit 1
 }
@@ -45,7 +59,9 @@ source "${KUBE_ROOT}/hack/lib/init.sh"
 base=
 target=
 builds=()
-while getopts "r:t:b:" o; do
+update_changelog=false
+from_merge_commit=false
+while getopts "r:t:b:um" o; do
     case "${o}" in
         r)
             base="${OPTARG}"
@@ -71,12 +87,29 @@ while getopts "r:t:b:" o; do
             fi
             builds+=("${OPTARG}")
             ;;
+       u)
+            update_changelog=true
+            ;;
+       m)
+            from_merge_commit=true
+            ;;
         *)
             usage
             ;;
     esac
 done
 shift $((OPTIND - 1))
+
+if ${from_merge_commit}; then
+    # Populating the changelog from merge commits is not a common
+    # operation and thus skips detailed error handling.
+    #
+    # shellcheck disable=SC2207 # Here we intentionally split into words.
+    parents=( $(git show --no-patch --format=%P "$target") )
+    base=$(git merge-base "${parents[0]}" "${parents[1]}")
+    merge_commit=${target}
+    target=${parents[1]}
+fi
 
 # default from prow env if unset from args
 # https://docs.prow.k8s.io/docs/jobs/#job-environment-variables
@@ -221,12 +254,45 @@ inTarget () {
 inTarget run "${KUBE_TEMP}/after"
 inWorktree "${KUBE_TEMP}/base" "${base}" run "${KUBE_TEMP}/before"
 
+# These are grep extended regular expressions matching known harmless incompatible changes
+# in client-go. For example, Kubernetes API changes imply changing the API's client-go typed interfaces.
+#
+# - ./informers/resource/v1beta2.Interface.DeviceTaintRules: added
+# - ./kubernetes/typed/resource/v1beta2.DeviceTaintRulesGetter.DeviceTaintRules: added
+# ...
+# - ./informers/autoscaling.Interface.V2beta1: removed
+# - ./informers/autoscaling.Interface.V2beta2: removed
+# ...
+# - package k8s.io/client-go/applyconfigurations/autoscaling/v2beta1: removed
+# - package k8s.io/client-go/applyconfigurations/autoscaling/v2beta2: removed
+# ...
+# - package k8s.io/client-go/kubernetes/typed/autoscaling/v2beta1: removed
+# ...
+# - package k8s.io/client-go/listers/autoscaling/v2beta2: removed
+# ...
+# - ./applyconfigurations/core/v1.PodCertificateProjectionApplyConfiguration: old is comparable, new is not
+# - ./informers/certificates/v1alpha1.NewFilteredPodCertificateRequestInformer: removed
+# - ./kubernetes/typed/certificates/v1alpha1.(*CertificatesV1alpha1Client).PodCertificateRequests: removed
+# - ./kubernetes/typed/certificates/v1alpha1.PodCertificateRequestsGetter.PodCertificateRequests, method set of CertificatesV1alpha1Interface: removed
+# - ./kubernetes/typed/certificates/v1alpha1/fake.(*FakeCertificatesV1alpha1).PodCertificateRequests: removed
+#
+# - ./kubernetes/typed/certificates/v1alpha1.PodCertificateRequestsGetter.PodCertificateRequests, method set of CertificatesV1alpha1Interface: removed
+incompatible_filters=(
+    -e '^- \./(informers|kubernetes/typed)/[a-z]+/v[a-z0-9]+(\.[a-zA-Z0-9]+)?\.[a-zA-Z0-9]+(, method set of .*)?: (added|removed|old is comparable, new is not)$'
+    -e '^- \./kubernetes(\.Interface|/fake...Clientset.|...Clientset.)\.[A-Za-z]+V[a-z0-9]+(, method set of .*)?: (added|removed)$'
+    -e '^- \./kubernetes/typed/[a-z]+/v[a-z0-9]+(/fake)?\.(..[a-zA-Z0-9]+.|[a-zA-Z0-9]+)\.[a-zA-Z0-9]+(, method set of .*)?: (added|removed|old is comparable, new is not)$'
+    -e '^- \./informers/[a-z]+\.Interface\.V[a-z0-9]+(, method set of .*)?: (added|removed)$'
+    -e '^- \./(listers|applyconfigurations)/[a-z]+/v1.*(, method set of .*)?: (added|removed|old is comparable, new is not)$'
+    -e '^- package k8s\.io/client-go/(applyconfigurations|informers|kubernetes/typed|listers)/[a-z]+/v[a-z0-9]+(/fake)?: (added|removed)$'
+)
+
 # Now produce a report. All changes get reported because exporting some API
 # unnecessarily might also be good to know, but the final exit code will only
 # be non-zero if there are incompatible changes.
 #
 # The report is Markdown-formatted and can be copied into a PR comment verbatim.
 failures=()
+can_update_changelog=false
 echo
 compare () {
     what="$1"
@@ -237,15 +303,137 @@ compare () {
         return
     fi
     changes=$(apidiff -m "${before}" "${after}" 2>&1 | grep -v -e "^Ignoring internal package") || true
+    incompatible=
     echo "## ${what}"
     if [ -z "$changes" ]; then
         echo "no changes"
     else
+        # The output contains incompatible changes first, then compatible ones.
+        # Both are optional. To find exactly the incompatible ones, we first
+        # drop the compatible ones (if present) at the end, then look for the
+        # incompatible changes. What's left is the header.
+        #
+        # The content of each section is unsorted. We fix this via sorting
+        # the lines within each section because it makes the output more
+        # predictable and is crucial for comparison of the incompatible
+        # changes against the CHANGELOG.md (if there is any).
+        sep=$(echo "$changes" | grep -n '^Compatible changes:$' | sed -e 's/:.*//') || true
+        compatible=
+        if [ -n "$sep" ]; then
+            compatible=$(echo "$changes" | tail -n "+$((sep + 1))" | LC_ALL=C sort) || true
+            changes=$(echo "$changes" | head -n "$((sep-1))") || true
+        fi
+        sep=$(echo "$changes" | grep -n '^Incompatible changes:$' | sed -e 's/:.*//') || true
+        tolerated=
+        if [ -n "$sep" ]; then
+            # This is where we filter out certain known harmless changes.
+            #
+            # We can do that here in a generic script because the regular expressions for client-go
+            # are unlikely to match incorrectly in a different component. If this ever changes,
+            # then we can also store per-component filters in special file in
+            # the component and load them from there.
+            incompatible=$(echo "$changes" | tail -n "+$((sep + 1))" | LC_ALL=C sort) || true
+            tolerated=$(echo "$incompatible" | grep -E "${incompatible_filters[@]}") || true
+            incompatible=$(echo "$incompatible" | grep -v -E "${incompatible_filters[@]}") || true
+            changes=$(echo "$changes" | head -n "$((sep-1))") || true
+        fi
+        # One of these strings must contain some change.
         echo "$changes"
+        if [ -n "$incompatible" ]; then
+            echo "Incompatible changes:"
+            echo "${incompatible}"
+        fi
+        if [ -n "$tolerated" ]; then
+            echo "Acceptable incompatible changes:"
+            echo "${tolerated}"
+        fi
+        if [ -n "$compatible" ]; then
+            echo "Compatible changes:"
+            echo "${compatible}"
+        fi
+
         echo
     fi
-    incompatible=$(apidiff -incompatible -m "${before}" "${after}" 2>&1 | grep -v -e "^Ignoring internal package") || true
     if [ -n "$incompatible" ]; then
+        # Does this directory gave a changelog?
+        # If yes, then maybe it already it contains this incompatible change.
+        changelog="${what}/${CHANGELOG}"
+        if [ -f "${changelog}" ]; then
+            # This checks that the incompatible change is in a verbatim text blog of the changelog.
+            # Any surrounding text (section header, human-readable explanation) must be checked
+            # by reviewers of the new changelog entry.
+            if [[ $(cat "${changelog}") = *"\`\`\`
+${incompatible}
+\`\`\`"* ]]; then
+                # Documented => don't track it as a reason for failure.
+                return 0
+            fi
+            if ${update_changelog}; then
+                # Add a new section before the earliest one or, if there is none, at the end.
+                # Add an empty line before or after the new text, depending on where we insert.
+                # This way the most recent information is directly visible.
+                line=$(grep -m 1 -n '^#' "${changelog}") || true
+                if [[ -z "${line}" ]]; then
+                    line=$(( $(wc -l <"${changelog}")  + 1 ))
+                    before="
+"
+                    after=""
+                else
+                    line=${line/:*/}
+                    before=""
+                    after="
+"
+                fi
+                head -n $((line - 1)) "${changelog}" >"${changelog}.tmp"
+                echo -n "${before}" >>"${changelog}.tmp"
+                if ${from_merge_commit}; then
+                    # Example for a body:
+                    #
+                    # Merge pull request #137170 from pohly/dra-device-taints-beta
+                    #
+                    # DRA device taints: graduate to beta
+                    #
+                    # Parsing this is good enough for actual merge commits in Kubernetes 1.36.
+                    # It's not meant to catch errors or unexpected body content.
+                    body=$(git show --no-patch --format=%B "${merge_commit}")
+                    # shellcheck disable=SC2207 # Here we intentionally split into words.
+                    commit_summary=( $(echo "${body}" | head -n 1) )
+                    pr=${commit_summary[3]}
+                    pr=${pr#?}
+                    title=$(echo "${body}" | tail -n 1)
+                    cat >>"${changelog}.tmp" <<EOF
+### ${title}
+
+See [PR #${pr}](https://github.com/kubernetes/kubernetes/pull/${pr}).
+
+\`\`\`
+${incompatible}
+\`\`\`
+EOF
+                else
+                    cat >>"${changelog}.tmp" <<EOF
+### Replace with a short title
+
+Replace this text with a short summary of the change
+and how users of the package can deal with this breaking
+change. If users are not expected to be affected, then
+instead explain why.
+
+\`\`\`
+${incompatible}
+\`\`\`
+EOF
+                fi
+                echo -n "${after}" >>"${changelog}.tmp"
+                tail -n "+${line}" "${changelog}" >>"${changelog}.tmp"
+                mv "${changelog}.tmp" "${changelog}"
+
+                # Because we have updated the changelog as requested, we don't
+                # need to describe how to do that nor treat it as a failure.
+                return 0
+            fi
+            can_update_changelog=true
+        fi
         failures+=("${what}")
     fi
 }
@@ -286,6 +474,7 @@ tryBuild () {
 res=0
 if [ ${#failures[@]} -gt 0 ]; then
     res=1
+    echo
     echo "Detected incompatible changes on modules:"
     printf '%s\n' "${failures[@]}"
     cat <<EOF
@@ -344,6 +533,19 @@ EOF
             fi
             echo "^^^^^^^^^^^^^^^^ ${build} ^^^^^^^^^^^^^^^^^^"
         done
+    fi
+
+    if ${can_update_changelog}; then
+        cat <<EOF
+
+Run the following command to add add the incompatible changes to
+the ${CHANGELOG} file(s), edit the modified file(s) to
+replace the template text in the new section at the top
+with and explanation of the changes, then include the result
+in the pull request for review:
+
+    hack/apidiff.sh -u -r ${base} ${target:+-t ${target} }${targets[*]}
+EOF
     fi
 fi
 
