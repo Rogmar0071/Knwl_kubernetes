@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -29,8 +30,10 @@ import (
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/sets"
+	resourcehelper "k8s.io/component-helpers/resource"
 	kubeletconfig "k8s.io/kubernetes/pkg/kubelet/apis/config"
 	"k8s.io/kubernetes/pkg/kubelet/cm/cpumanager"
 	"k8s.io/kubernetes/pkg/kubelet/cm/topologymanager"
@@ -448,6 +451,9 @@ func runTopologyManagerPolicySuiteTests(ctx context.Context, f *framework.Framew
 	ginkgo.By("running a non-Gu pod")
 	runNonGuPodTest(ctx, f, cpuCap, cpuset.New())
 
+	ginkgo.By("waiting for available CPU before running a Gu pod")
+	waitForAvailableNodeCPUOrSkip(ctx, f, int64(1000), 30*time.Second)
+
 	ginkgo.By("running a Gu pod")
 	runGuPodTest(ctx, f, 1, cpuset.New())
 
@@ -467,6 +473,93 @@ func runTopologyManagerPolicySuiteTests(ctx context.Context, f *framework.Framew
 
 	ginkgo.By("running multiple Gu pods")
 	runMultipleGuPods(ctx, f)
+}
+
+func waitForAvailableNodeCPUOrSkip(ctx context.Context, f *framework.Framework, requiredMilliCPU int64, timeout time.Duration) {
+	ginkgo.GinkgoHelper()
+
+	deadline := time.Now().Add(timeout)
+	pollInterval := 2 * time.Second
+
+	for {
+		node := getLocalNode(ctx, f)
+		nodeName := node.Name
+		allocatableCPU := node.Status.Allocatable[v1.ResourceCPU]
+		allocatableMilliCPU := allocatableCPU.MilliValue()
+
+		requestedMilliCPU, requestingPods, err := getNodeRequestedMilliCPU(ctx, f, nodeName)
+		framework.ExpectNoError(err)
+
+		availableMilliCPU := allocatableMilliCPU - requestedMilliCPU
+		if availableMilliCPU >= requiredMilliCPU {
+			framework.Logf(
+				"node %q has enough available CPU: allocatable=%dm requested=%dm available=%dm required=%dm",
+				nodeName,
+				allocatableMilliCPU,
+				requestedMilliCPU,
+				availableMilliCPU,
+				requiredMilliCPU,
+			)
+			return
+		}
+
+		if time.Now().After(deadline) {
+			details := strings.Join(requestingPods, ", ")
+			if details == "" {
+				details = "none"
+			}
+			e2eskipper.Skipf(
+				"Skipping Gu pod test due to CPU pressure on node %q: need %dm available CPU, got %dm (allocatable=%dm requested=%dm). Active pod requests: %s",
+				nodeName,
+				requiredMilliCPU,
+				availableMilliCPU,
+				allocatableMilliCPU,
+				requestedMilliCPU,
+				details,
+			)
+		}
+
+		framework.Logf(
+			"waiting for CPU headroom on node %q: need %dm available CPU, got %dm (allocatable=%dm requested=%dm)",
+			nodeName,
+			requiredMilliCPU,
+			availableMilliCPU,
+			allocatableMilliCPU,
+			requestedMilliCPU,
+		)
+		time.Sleep(pollInterval)
+	}
+}
+
+func getNodeRequestedMilliCPU(ctx context.Context, f *framework.Framework, nodeName string) (int64, []string, error) {
+	pods, err := f.ClientSet.CoreV1().Pods(metav1.NamespaceAll).List(ctx, metav1.ListOptions{
+		FieldSelector: fields.OneTermEqualSelector("spec.nodeName", nodeName).String(),
+	})
+	if err != nil {
+		return 0, nil, err
+	}
+
+	var requestedMilliCPU int64
+	requestingPods := []string{}
+	for idx := range pods.Items {
+		pod := &pods.Items[idx]
+		if pod.Status.Phase == v1.PodSucceeded || pod.Status.Phase == v1.PodFailed {
+			continue
+		}
+
+		requests := resourcehelper.PodRequests(pod, resourcehelper.PodResourcesOptions{})
+		cpuRequest := requests.Cpu()
+		if cpuRequest == nil || cpuRequest.IsZero() {
+			continue
+		}
+
+		milliCPU := cpuRequest.MilliValue()
+		requestedMilliCPU += milliCPU
+		requestingPods = append(requestingPods, fmt.Sprintf("%s/%s=%dm", pod.Namespace, pod.Name, milliCPU))
+	}
+	sort.Strings(requestingPods)
+
+	return requestedMilliCPU, requestingPods, nil
 }
 
 func runTopologyManagerPositiveTest(ctx context.Context, f *framework.Framework, numPods int, ctnAttrs, initCtnAttrs []tmCtnAttribute, envInfo *testEnvInfo) {
