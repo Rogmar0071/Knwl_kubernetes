@@ -323,6 +323,11 @@ func (hns hns) getAllLoadBalancers() (map[loadBalancerIdentifier]*loadBalancerIn
 	}
 	loadBalancers := make(map[loadBalancerIdentifier]*(loadBalancerInfo))
 	for _, lb := range lbs {
+		if len(lb.PortMappings) == 0 {
+			// This should not happen, but if it does, we should log a warning and skip this load balancer
+			klog.Warning("LoadBalancer policy resource with no port mappings found; skipping.", "loadBalancer", lb)
+			continue
+		}
 		isIPv6 := (lb.Flags & LoadBalancerFlagsIPv6) == LoadBalancerFlagsIPv6
 		portMap := lb.PortMappings[0]
 		// Compute hash from backends (endpoint IDs)
