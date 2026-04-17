@@ -37,6 +37,7 @@ import (
 	"k8s.io/apiserver/pkg/storage/etcd3"
 	etcd3testing "k8s.io/apiserver/pkg/storage/etcd3/testing"
 	storagetesting "k8s.io/apiserver/pkg/storage/testing"
+	"k8s.io/apiserver/pkg/storage/value"
 	"k8s.io/apiserver/pkg/storage/value/encrypt/identity"
 	"k8s.io/utils/clock"
 )
@@ -57,24 +58,49 @@ func init() {
 func newPod() runtime.Object     { return &example.Pod{} }
 func newPodList() runtime.Object { return &example.PodList{} }
 
-func newEtcdTestStorage(t testing.TB, prefix string) (*etcd3testing.EtcdTestServer, storage.Interface) {
+type etcdTestStorageOptions struct {
+	transformer value.Transformer
+	codec       runtime.Codec
+}
+
+type etcdTestStorageOption func(*etcdTestStorageOptions)
+
+func withEtcdTransformer(transformer value.Transformer) etcdTestStorageOption {
+	return func(o *etcdTestStorageOptions) {
+		o.transformer = transformer
+	}
+}
+
+func withEtcdCodec(codec runtime.Codec) etcdTestStorageOption {
+	return func(o *etcdTestStorageOptions) {
+		o.codec = codec
+	}
+}
+
+func newEtcdTestStorage(t testing.TB, prefix string, opts ...etcdTestStorageOption) (*etcd3testing.EtcdTestServer, storage.Interface) {
+	o := etcdTestStorageOptions{
+		transformer: identity.NewEncryptCheckTransformer(),
+		codec:       apitesting.TestCodec(codecs, examplev1.SchemeGroupVersion),
+	}
+	for _, opt := range opts {
+		opt(&o)
+	}
 	server, _ := etcd3testing.NewUnsecuredEtcd3TestClientServer(t)
 	versioner := storage.APIObjectVersioner{}
-	codec := apitesting.TestCodec(codecs, examplev1.SchemeGroupVersion)
 	compactor := etcd3.NewCompactor(server.V3Client.Client, 0, clock.RealClock{}, nil)
 	t.Cleanup(compactor.Stop)
 	storage, err := etcd3.New(
 		server.V3Client,
 		compactor,
-		codec,
+		o.codec,
 		newPod,
 		newPodList,
 		prefix,
 		"/pods/",
 		schema.GroupResource{Resource: "pods"},
-		identity.NewEncryptCheckTransformer(),
+		o.transformer,
 		etcd3.NewDefaultLeaseManagerConfig(),
-		etcd3.NewDefaultDecoder(codec, versioner),
+		etcd3.NewDefaultDecoder(o.codec, versioner),
 		versioner)
 	if err != nil {
 		t.Fatal(err)
