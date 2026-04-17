@@ -34410,7 +34410,7 @@ func schema_k8sio_api_events_v1_Event(ref common.ReferenceCallback) common.OpenA
 						},
 					},
 				},
-				Required: []string{"eventTime"},
+				Required: []string{"eventTime", "reportingController", "reportingInstance", "action", "reason", "type"},
 			},
 		},
 		Dependencies: []string{
@@ -34621,7 +34621,6 @@ func schema_k8sio_api_events_v1beta1_Event(ref common.ReferenceCallback) common.
 						},
 					},
 				},
-				Required: []string{"eventTime"},
 			},
 		},
 		Dependencies: []string{
@@ -34702,7 +34701,6 @@ func schema_k8sio_api_events_v1beta1_EventSeries(ref common.ReferenceCallback) c
 						},
 					},
 				},
-				Required: []string{"count", "lastObservedTime"},
 			},
 		},
 		Dependencies: []string{
