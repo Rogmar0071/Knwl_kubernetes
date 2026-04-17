@@ -316,7 +316,7 @@ func (plugin *localVolumePlugin) NewDeviceMounter() (volume.DeviceMounter, error
 func (plugin *localVolumePlugin) newDeviceMounterInternal(kvh volume.KubeletVolumeHost, mounter mount.Interface, exec utilexec.Interface) (volume.DeviceMounter, error) {
 	return &deviceMounter{
 		plugin:   plugin,
-		mounter:  mount.NewSafeFormatAndMount(mounter, exec),
+		mounter:  mount.NewSafeFormatAndMountWithStorageManager(mounter, exec, mount.NewDefaultStorageManager()),
 		hostUtil: kvh.GetHostUtil(),
 	}, nil
 }
@@ -460,7 +460,7 @@ func (plugin *localVolumePlugin) NewDeviceUnmounter() (volume.DeviceUnmounter, e
 func (plugin *localVolumePlugin) newDeviceUnmounterInternal(mounter mount.Interface, exec utilexec.Interface) (volume.DeviceUnmounter, error) {
 	return &deviceMounter{
 		plugin:  plugin,
-		mounter: mount.NewSafeFormatAndMount(mounter, exec),
+		mounter: mount.NewSafeFormatAndMountWithStorageManager(mounter, exec, mount.NewDefaultStorageManager()),
 	}, nil
 }
 
