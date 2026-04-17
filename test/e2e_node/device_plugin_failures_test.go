@@ -26,6 +26,7 @@ import (
 
 	v1 "k8s.io/api/core/v1"
 	kubeletdevicepluginv1beta1 "k8s.io/kubelet/pkg/apis/deviceplugin/v1beta1"
+	e2enode "k8s.io/kubernetes/test/e2e/framework/node"
 	e2epod "k8s.io/kubernetes/test/e2e/framework/pod"
 	admissionapi "k8s.io/pod-security-admission/api"
 
@@ -98,6 +99,11 @@ var _ = SIGDescribe("Device Plugin Failures:", framework.WithNodeConformance(), 
 	nodeStatusUpdateTimeout := 1 * time.Minute
 	devicePluginUpdateTimeout := 1 * time.Minute
 	devicePluginGracefulTimeout := 5 * time.Minute // see endpointStopGracePeriod in pkg/kubelet/cm/devicemanager/types.go
+
+	ginkgo.BeforeEach(func(ctx context.Context) {
+		ginkgo.By("Wait for node to be ready")
+		e2enode.WaitForNodeToBeReady(ctx, f.ClientSet, framework.TestContext.NodeName, 5*time.Minute)
+	})
 
 	ginkgo.It("when GetDevicePluginOptions fails, device plugin will not be used", func(ctx context.Context) {
 		// randomizing so tests can run in parallel

@@ -1104,7 +1104,7 @@ func matchContainerDevices(ident string, contDevs []*kubeletpodresourcesv1.Conta
 	expectedStr := strings.Join(expected.UnsortedList(), ",")
 	assignedStr := strings.Join(assigned.UnsortedList(), ",")
 	framework.Logf("%s: devices expected %q assigned %q", ident, expectedStr, assignedStr)
-	if !assigned.Equal(expected) {
+	if assignedStr != expectedStr {
 		return fmt.Errorf("device allocation mismatch for %s expected %s assigned %s", ident, expectedStr, assignedStr), true
 	}
 	return nil, true
