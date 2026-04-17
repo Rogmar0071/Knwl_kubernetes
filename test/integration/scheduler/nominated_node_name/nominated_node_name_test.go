@@ -731,3 +731,120 @@ func contains(pods []fwk.PodInfo, podName string) bool {
 	}
 	return false
 }
+
+type mockPreBindPlugin struct {
+	beforeBind func()
+}
+
+// PreBindPreFlight implements [framework.PreBindPlugin].
+func (*mockPreBindPlugin) PreBindPreFlight(ctx context.Context, state fwk.CycleState, p *v1.Pod, nodeName string) (*fwk.PreBindPreFlightResult, *fwk.Status) {
+	return &fwk.PreBindPreFlightResult{}, nil
+}
+
+func (p *mockPreBindPlugin) Name() string {
+	return "mockBindPlugin"
+}
+
+func (p *mockPreBindPlugin) PreBind(ctx context.Context, state fwk.CycleState, pod *v1.Pod, nodename string) *fwk.Status {
+	p.beforeBind()
+	return nil
+}
+
+type mockQueueSortPlugin struct {
+	order map[string]int
+}
+
+func (p *mockQueueSortPlugin) Name() string {
+	return "mockQueueSortPlugin"
+}
+func (p *mockQueueSortPlugin) Less(pInfo1, pInfo2 fwk.QueuedPodInfo) bool {
+	return p.order[pInfo1.GetPodInfo().GetPod().Name] < p.order[pInfo2.GetPodInfo().GetPod().Name]
+}
+
+// TestSchedulerRestartWithNominatedNode checks that NNN properly reserves the pod's node despite scheduler restart during binding cycle.
+func TestSchedulerRestartWithNominatedNode(t *testing.T) {
+	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.NominatedNodeNameForExpectation, true)
+	testContext := testutils.InitTestAPIServer(t, "nnn-test", nil)
+	ctx, cancel := context.WithCancel(testContext.Ctx)
+	cs := testContext.ClientSet
+	defer cancel()
+
+	// nodePreferred can only hold a single pod
+	nodePreferred := st.MakeNode().Name("node-preferred").Capacity(map[v1.ResourceName]string{v1.ResourcePods: "1"}).Obj()
+	// nodeOther has taint with PreferNoSchedule
+	nodeOther := st.MakeNode().Name("node-other").Taints([]v1.Taint{{Key: "foo", Effect: v1.TaintEffectPreferNoSchedule}}).Obj()
+
+	for _, n := range []*v1.Node{nodePreferred, nodeOther} {
+		if _, err := testutils.CreateNode(cs, n); err != nil {
+			t.Fatalf("Failed to create node %s: %v", n.Name, err)
+		}
+	}
+
+	createPod := func(name string) *v1.Pod {
+		t.Helper()
+		pod, err := testutils.CreatePausePod(cs, testutils.InitPausePod(&testutils.PausePodConfig{
+			Name: name, Namespace: testContext.NS.Name}))
+		if err != nil {
+			t.Fatalf("Failed to create %s: %v", name, err)
+		}
+		return pod
+	}
+
+	podA := createPod("pod-a")
+
+	// Ensures desired pod order without affecting priorities, which could impact NNN logic.
+	mockQueueSort := &mockQueueSortPlugin{order: map[string]int{}}
+	// Ensures we can inject scheduler restart after NNN is set
+	mockPreBind := &mockPreBindPlugin{}
+
+	registry, prof := schedulerutils.InitRegistryAndConfig(t, nil, mockQueueSort, mockPreBind)
+
+	initSched := func() (*testutils.TestContext, testutils.ShutdownFunc) {
+		return schedulerutils.InitTestSchedulerForFrameworkTest(t, testContext, 0, false,
+			scheduler.WithProfiles(prof),
+			scheduler.WithFrameworkOutOfTreeRegistry(registry),
+		)
+	}
+
+	testCtx, _ := initSched()
+	// This will fail the binding cycle and stop the scheduler
+	// Scheduler should set NNN for podA before this step.
+	mockPreBind.beforeBind = testCtx.SchedulerCloseFn
+	mockQueueSort.order[podA.Name] = 1
+
+	// Start scheduler
+	go testCtx.Scheduler.Run(testCtx.SchedulerCtx)
+
+	// We expect the scheduler will stop due to SchedulerCloseFn being called in prebind
+	<-testCtx.SchedulerCtx.Done()
+
+	podB := createPod("pod-b")
+
+	// Allow binding to succeed
+	mockPreBind.beforeBind = func() {}
+	// Make sure podB is evaluated before podA after scheduler restart
+	// The scheduler should see podA's nominated node and schedule podB elsewhere
+	mockQueueSort.order[podB.Name] = mockQueueSort.order[podA.Name] - 1
+
+	testCtx, teardown := initSched()
+	defer teardown()
+
+	// Start scheduler again
+	go testCtx.Scheduler.Run(testCtx.SchedulerCtx)
+
+	for _, pod := range []*v1.Pod{podA, podB} {
+		if err := testutils.WaitForPodToSchedule(ctx, cs, pod); err != nil {
+			t.Errorf("Failed waiting for pod %s: %v", pod.Name, err)
+		}
+	}
+
+	checkNode := func(pod *v1.Pod, expected string) {
+		t.Helper()
+		p, _ := testutils.GetPod(cs, pod.Name, pod.Namespace)
+		if p.Spec.NodeName != expected {
+			t.Errorf("%s scheduled on %s, wanted %s", pod.Name, p.Spec.NodeName, expected)
+		}
+	}
+	checkNode(podA, nodePreferred.Name)
+	checkNode(podB, nodeOther.Name)
+}
