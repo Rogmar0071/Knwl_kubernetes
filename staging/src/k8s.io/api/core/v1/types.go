@@ -8323,6 +8323,58 @@ type SecurityContext struct {
 	// Note that this field cannot be set when spec.os.name is windows.
 	// +optional
 	AppArmorProfile *AppArmorProfile `json:"appArmorProfile,omitempty" protobuf:"bytes,12,opt,name=appArmorProfile"`
+	// The ulimits to be applied to the container.
+	// Each element in this list maps to a system ulimit setting.
+	// Supported names and behavior:
+	// - "nofile": maximum number of open file descriptors.
+	// - "memlock": maximum bytes of memory that may be locked into RAM.
+	// - "core": maximum size of a core dump file, in bytes.
+	// - "nice": maximum nice priority adjustment a process may apply.
+	// - "rtprio": maximum real-time scheduling priority.
+	// - "stack": maximum process stack size, in bytes.
+	// If unspecified, the container runtime default ulimits will be used.
+	// Pod Security Standards (PSS) integration: only the Privileged profile may set this field.
+	// Pods under Baseline or Restricted profiles must not include this field, and setting it
+	// under those profiles will cause Pod creation to be rejected.
+	// Note that this field cannot be set when spec.os.name is windows.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +featureGate=ContainerUlimits
+	Ulimits []Ulimit `json:"ulimits,omitempty" protobuf:"bytes,13,rep,name=ulimits"`
+}
+
+// Ulimit corresponds to a ulimit setting on a Linux system.
+type Ulimit struct {
+	// Name of the ulimit to be set.
+	// Must be one of: "nofile", "memlock", "core", "nice", "rtprio", or "stack".
+	// Duplicate ulimit names are not allowed.
+	Name string `json:"name" protobuf:"bytes,1,opt,name=name"`
+
+	// Hard is the hard limit for the ulimit type.
+	// The hard limit acts as a ceiling for the soft limit.
+	// A process without CAP_SYS_RESOURCE may only set its soft limit
+	// to a value between 0 and the hard limit, and may only lower (never raise) its hard limit.
+	// Valid values depend on Name:
+	// - "nofile": -1 or 256-65536 (-1 is converted to 1048576).
+	// - "nice": -1 or 0-40 (-1 means unlimited).
+	// - "rtprio": -1 or 0-99 (-1 means unlimited).
+	// - "stack": -1 or 262144-17179869184 (256KiB-16GiB) (-1 means unlimited).
+	// - "memlock": -1 or 8192-17179869184 (8KiB-16GiB) (-1 means unlimited).
+	// - "core": -1 or 0-17179869184 (-1 means unlimited).
+	Hard int64 `json:"hard" protobuf:"varint,2,opt,name=hard"`
+
+	// Soft is the soft limit for the ulimit type.
+	// The soft limit is the value that the kernel enforces for the corresponding resource.
+	// The soft limit can be increased in the process up to the hard limit value.
+	// Valid values depend on Name:
+	// - "nofile": -1 or 256-65536 (-1 is converted to 1048576).
+	// - "nice": -1 or 0-40 (-1 means unlimited).
+	// - "rtprio": -1 or 0-99 (-1 means unlimited).
+	// - "stack": -1 or 262144-17179869184 (256KiB-16GiB) (-1 means unlimited).
+	// - "memlock": -1 or 8192-17179869184 (8KiB-16GiB) (-1 means unlimited).
+	// - "core": -1 or 0-17179869184 (-1 means unlimited).
+	Soft int64 `json:"soft" protobuf:"varint,3,opt,name=soft"`
 }
 
 // +enum
