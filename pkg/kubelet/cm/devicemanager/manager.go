@@ -143,9 +143,24 @@ func NewManagerImpl(topology []cadvisorapi.Node, topologyAffinityStore topologym
 func newManagerImpl(logger klog.Logger, socketPath string, topology []cadvisorapi.Node, topologyAffinityStore topologymanager.Store) (*ManagerImpl, error) {
 	logger.V(2).Info("Creating Device Plugin manager", "path", socketPath)
 
+	// Derive the set of NUMA nodes used for topology hint iteration.
+	// When a TopologyManager is active, prefer its (possibly filtered)
+	// node list so that NUMA nodes excluded by --reserved-memory are
+	// not considered. Devices registered on excluded NUMA nodes will
+	// still be tracked in allDevices but will not appear in topology
+	// hints — this is intentional because those nodes lack the local
+	// memory needed to satisfy topology constraints.
 	var numaNodes []int
-	for _, node := range topology {
-		numaNodes = append(numaNodes, node.Id)
+	if topologyAffinityStore != nil {
+		topologyManagerNUMANodes := topologyAffinityStore.GetNUMANodeIDs()
+		if topologyManagerNUMANodes != nil {
+			numaNodes = append([]int{}, topologyManagerNUMANodes...)
+		}
+	}
+	if numaNodes == nil {
+		for _, node := range topology {
+			numaNodes = append(numaNodes, node.Id)
+		}
 	}
 
 	manager := &ManagerImpl{
